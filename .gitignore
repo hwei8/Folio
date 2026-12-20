@@ -1,0 +1,24 @@
+# Secrets & local env
+.env
+.env.*
+.secrets/
+*.key
+credentials*.json
+
+# Independent knowledge vault (own git repo)
+my-wiki/
+
+# Runtime caches & logs
+bili-denoiser/data/
+*.log
+*.pid
+*.tmp
+tmp/
+.tmp/
+
+# Dependencies & OS/editor files
+node_modules/
+.DS_Store
+.idea/
+.vscode/
+*.swp
