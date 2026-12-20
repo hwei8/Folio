@@ -55,7 +55,11 @@ function loadWikiData (wikiDir) {
           kind: 'wiki',
           title: doc.meta.title || slug,
           description: doc.meta.description || '',
-          updated: doc.meta.updated || '',
+          volatility: doc.meta.volatility || 'fast',
+          sourceOldest: doc.meta.source_oldest || '',
+          sourceNewest: doc.meta.source_newest || '',
+          compiledAt: doc.meta.compiled_at || doc.meta.updated || '',
+          lastChange: doc.meta.last_change || '',
           sourceCount: Number(doc.meta.source_count || (Array.isArray(doc.meta.sources) ? doc.meta.sources.length : 0)),
           sources: Array.isArray(doc.meta.sources) ? doc.meta.sources : [],
           body: doc.body
@@ -396,6 +400,24 @@ function buildHtml (data, { inlineMode = false } = {}) {
       border-bottom: 1px dashed var(--border);
     }
     .ref-list li:last-child { border-bottom: none; }
+    .staleness-banner {
+      margin: 0 0 12px;
+      padding: 8px 12px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      background: var(--warning-surface, var(--muted));
+      color: var(--warning, #b45309);
+      border: 1px solid var(--border);
+    }
+    .delta-banner {
+      margin: 0 0 12px;
+      padding: 8px 12px;
+      border-radius: 8px;
+      font-size: 12px;
+      background: var(--muted);
+      color: var(--muted-foreground);
+      border: 1px solid var(--border);
+    }
     .ref-num {
       font-family: var(--font-mono);
       font-size: 11.5px;
@@ -760,10 +782,26 @@ ${String.raw`
         const t = topicsById[currentView.id] || DATA.topics[0];
         if (!t) { view.innerHTML = '<p>暂无词条</p>'; return; }
         const backBtn = historyStack.length ? '<button class="back-btn" id="backBtn">← 返回上一页</button>' : '';
+        const spanText = (t.sourceOldest && t.sourceNewest)
+          ? ('来源覆盖 ' + t.sourceOldest + ' ~ ' + t.sourceNewest + (t.compiledAt ? ' · ' + t.compiledAt + ' 编译' : ''))
+          : ('综合 ' + t.sourceCount + ' 篇视频');
+        let staleHtml = '';
+        if (t.volatility === 'fast' && /^\d{4}-\d{2}-\d{2}$/.test(t.sourceNewest || '')) {
+          const daysOld = Math.floor((Date.now() - new Date(t.sourceNewest + 'T00:00:00Z').getTime()) / 86400000);
+          if (daysOld >= 180) {
+            const months = Math.round(daysOld / 30);
+            staleHtml = '<div class="staleness-banner">🕒 <strong>来源较旧提醒</strong>：本词条属快速演进领域（<code>volatility: fast</code>），最新来源发布于 ' +
+              esc(t.sourceNewest) + '（距今约 ' + months + ' 个月），具体工具版本与参数可能已变化，阅读下方快照时请注意时点。</div>';
+          }
+        }
+        const deltaHtml = t.lastChange
+          ? '<div class="delta-banner"><strong>最近编译变更</strong>：' + esc(t.lastChange).replace(/\n/g, '<br/>') + '</div>'
+          : '';
         view.innerHTML =
           '<div class="doc-toolbar"><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">' +
-          '<span class="doc-badge">Wiki 词条 · wiki/' + esc(t.id) + '.md</span>' +
-          '<span class="muted">综合 ' + t.sourceCount + ' 篇视频 · 上标 [1] 悬停看标题、点击直达原视频卡片</span></div>' + backBtn + '</div>' +
+          '<span class="doc-badge">Wiki 词条 · ' + (t.volatility === 'fast' ? '⚡快变' : '🌲常青') + '</span>' +
+          '<span class="muted">' + esc(spanText) + '</span></div>' + backBtn + '</div>' +
+          staleHtml + deltaHtml +
           '<div class="md-content">' + renderMarkdown(t.body, t.sources) + '</div>';
         return;
       }
