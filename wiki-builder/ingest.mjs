@@ -39,6 +39,8 @@ function parseArgs (argv) {
     forceOverwriteEdited: false,
     skipGit: false,
     dryRun: false,
+    routeReport: '',
+    concurrency: 6,
     provider: process.env.LLM_PROVIDER || '',
     model: process.env.LLM_MODEL || ''
   }
@@ -49,6 +51,8 @@ function parseArgs (argv) {
     else if (a === '--add') args.add.push(...argv[++i].split(',').map(s => s.trim()).filter(Boolean))
     else if (a === '--recompile') args.recompile.push(...argv[++i].split(',').map(s => s.trim()).filter(Boolean))
     else if (a === '--recompile-all') args.recompileAll = true
+    else if (a === '--route-report') args.routeReport = path.resolve(argv[++i])
+    else if (a === '--concurrency') args.concurrency = Math.max(1, Math.min(12, Number(argv[++i]) || 6))
     else if (a === '--exclude') {
       const [id, slug] = argv[++i].split(':')
       if (!id || !slug) throw new Error('--exclude requires <videoId>:<topicSlug>')
@@ -906,6 +910,76 @@ async function main () {
   const cfg = resolveLlmConfig(args.provider, args.model)
   fs.mkdirSync(path.join(args.wikiDir, 'sources'), { recursive: true })
   fs.mkdirSync(path.join(args.wikiDir, 'wiki'), { recursive: true })
+
+  // Mode 0: --route-report <outJson> (Concurrent dry-run routing table across all unseen videos)
+  if (args.routeReport) {
+    const existingCards = new Set(loadAllDiskSources(args.wikiDir).map(s => s.id))
+    const seen = new Set()
+    const candidates = []
+    for (const dir of args.sourceDirs) {
+      if (!fs.existsSync(dir)) continue
+      for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (!e.isDirectory()) continue
+        const id = e.name
+        if (seen.has(id) || existingCards.has(id)) continue
+        seen.add(id)
+        const src = loadVideoSourceFromRawDir(path.join(dir, id))
+        if (!src) continue
+        candidates.push({ src, originDir: dir })
+      }
+    }
+    console.log(`[route-report] Found ${candidates.length} unseen valid videos (concurrency=${args.concurrency})...`)
+    const results = []
+    const queue = [...candidates]
+    let done = 0
+    const workers = Array.from({ length: Math.min(args.concurrency, queue.length) }, async () => {
+      while (queue.length > 0) {
+        const { src, originDir } = queue.shift()
+        try {
+          const r = await routeSingleVideo(cfg, src, manifest.topics)
+          results.push({
+            id: src.id,
+            title: src.title,
+            author: src.author,
+            published: src.published,
+            duration: src.durationStr,
+            quality: src.quality,
+            origin: path.basename(originDir),
+            topic: r.topic,
+            rawSuggested: r.rawSuggested,
+            confidence: r.confidence,
+            reason: r.reason
+          })
+        } catch (err) {
+          results.push({
+            id: src.id,
+            title: src.title,
+            author: src.author,
+            published: src.published,
+            duration: src.durationStr,
+            quality: src.quality,
+            origin: path.basename(originDir),
+            topic: 'error',
+            confidence: 'none',
+            reason: String(err.message || err).slice(0, 160)
+          })
+        }
+        done++
+        if (done % 20 === 0 || done === candidates.length) {
+          console.log(`  progress: ${done}/${candidates.length}`)
+        }
+      }
+    })
+    await Promise.all(workers)
+    results.sort((a, b) => (a.topic === 'none') - (b.topic === 'none') || a.topic.localeCompare(b.topic) || (b.published || '').localeCompare(a.published || ''))
+    fs.mkdirSync(path.dirname(args.routeReport), { recursive: true })
+    fs.writeFileSync(args.routeReport, JSON.stringify({ generatedAt: new Date().toISOString(), total: results.length, results }, null, 2), 'utf8')
+    const hitCount = results.filter(r => r.topic !== 'none' && r.topic !== 'error').length
+    const noneCount = results.filter(r => r.topic === 'none').length
+    const errCount = results.filter(r => r.topic === 'error').length
+    console.log(`[route-report] Saved ${args.routeReport} | hits=${hitCount} | none(card-only)=${noneCount} | errors=${errCount}`)
+    return
+  }
 
   // Mode 1: --exclude <id>:<slug>
   if (args.exclude) {

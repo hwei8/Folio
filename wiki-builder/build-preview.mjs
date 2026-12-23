@@ -408,7 +408,24 @@ function buildHtml (data, { inlineMode = false } = {}) {
       background: var(--warning-surface, var(--muted));
       color: var(--warning, #b45309);
       border: 1px solid var(--border);
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
     }
+    .banner-close {
+      appearance: none;
+      background: none;
+      border: none;
+      color: inherit;
+      opacity: 0.7;
+      font-size: 16px;
+      line-height: 1;
+      padding: 0 4px;
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .banner-close:hover { opacity: 1; }
     .delta-banner {
       margin: 0 0 12px;
       padding: 8px 12px;
@@ -519,6 +536,15 @@ ${String.raw`
     let currentView = { type: 'wiki', id: DATA.topics.find(t => t.id === 'Harness-Engineering')?.id || DATA.topics[0]?.id || 'index' };
     let historyStack = [];
     let searchQuery = '';
+    const dismissedStale = new Set();
+    try {
+      const saved = JSON.parse(localStorage.getItem('pkw_dismissed_stale') || '[]');
+      if (Array.isArray(saved)) saved.forEach(k => dismissedStale.add(k));
+    } catch {}
+    function dismissStaleKey (key) {
+      dismissedStale.add(key);
+      try { localStorage.setItem('pkw_dismissed_stale', JSON.stringify([...dismissedStale])); } catch {}
+    }
 
     document.getElementById('statsPill').textContent =
       DATA.topics.length + ' 篇主题词条 · ' + DATA.sources.length + ' 篇视频卡片';
@@ -787,11 +813,13 @@ ${String.raw`
           : ('综合 ' + t.sourceCount + ' 篇视频');
         let staleHtml = '';
         if (t.volatility === 'fast' && /^\d{4}-\d{2}-\d{2}$/.test(t.sourceNewest || '')) {
+          const staleKey = t.id + '@' + t.sourceNewest;
           const daysOld = Math.floor((Date.now() - new Date(t.sourceNewest + 'T00:00:00Z').getTime()) / 86400000);
-          if (daysOld >= 180) {
+          if (daysOld >= 180 && !dismissedStale.has(staleKey)) {
             const months = Math.round(daysOld / 30);
-            staleHtml = '<div class="staleness-banner">🕒 <strong>来源较旧提醒</strong>：本词条属快速演进领域（<code>volatility: fast</code>），最新来源发布于 ' +
-              esc(t.sourceNewest) + '（距今约 ' + months + ' 个月），具体工具版本与参数可能已变化，阅读下方快照时请注意时点。</div>';
+            staleHtml = '<div class="staleness-banner" id="staleBanner"><span>🕒 <strong>来源较旧提醒</strong>：本词条属快速演进领域（<code>volatility: fast</code>），最新来源发布于 ' +
+              esc(t.sourceNewest) + '（距今约 ' + months + ' 个月），具体工具版本与参数可能已变化，阅读下方快照时请注意时点。</span>' +
+              '<button class="banner-close" type="button" title="关闭提醒" aria-label="关闭提醒" data-dismiss-stale="' + esc(staleKey) + '">×</button></div>';
           }
         }
         const deltaHtml = t.lastChange
@@ -823,6 +851,13 @@ ${String.raw`
     }
 
     document.addEventListener('click', (e) => {
+      const dismissBtn = e.target && e.target.closest ? e.target.closest('[data-dismiss-stale]') : null;
+      if (dismissBtn) {
+        dismissStaleKey(dismissBtn.getAttribute('data-dismiss-stale'));
+        const banner = document.getElementById('staleBanner');
+        if (banner) banner.remove();
+        return;
+      }
       if (e.target && e.target.id === 'backBtn') {
         const prev = historyStack.pop();
         if (prev) navigate(prev.type, prev.id, false);
