@@ -882,11 +882,27 @@ ${String.raw`
 </html>`
 }
 
+function compactDataForInline (data) {
+  const wikiSourceIds = new Set(data.topics.flatMap(t => t.sources || []))
+  return {
+    ...data,
+    indexBody: '',
+    sources: data.sources.map(s => {
+      const cap = wikiSourceIds.has(s.id) ? 1400 : 280
+      if (s.body.length <= cap) return s
+      return {
+        ...s,
+        body: s.body.slice(0, cap) + '\n\n> *（完整精炼正文见本地文件 `sources/' + s.id + '.md` 或离线版 `preview.html`）*'
+      }
+    })
+  }
+}
+
 function main () {
   const args = parseArgs(process.argv.slice(2))
   const data = loadWikiData(args.wikiDir)
   const standaloneHtml = buildHtml(data, { inlineMode: false })
-  const inlineHtml = buildHtml(data, { inlineMode: true })
+  const inlineHtml = buildHtml(compactDataForInline(data), { inlineMode: true })
 
   const standalonePath = path.join(args.wikiDir, 'preview.html')
   const inlinePath = path.join(args.wikiDir, 'inline-preview.html')

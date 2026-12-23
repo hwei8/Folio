@@ -40,6 +40,7 @@ function parseArgs (argv) {
     skipGit: false,
     dryRun: false,
     routeReport: '',
+    importAllCards: false,
     concurrency: 6,
     provider: process.env.LLM_PROVIDER || '',
     model: process.env.LLM_MODEL || ''
@@ -52,6 +53,7 @@ function parseArgs (argv) {
     else if (a === '--recompile') args.recompile.push(...argv[++i].split(',').map(s => s.trim()).filter(Boolean))
     else if (a === '--recompile-all') args.recompileAll = true
     else if (a === '--route-report') args.routeReport = path.resolve(argv[++i])
+    else if (a === '--import-all-cards') args.importAllCards = true
     else if (a === '--concurrency') args.concurrency = Math.max(1, Math.min(12, Number(argv[++i]) || 6))
     else if (a === '--exclude') {
       const [id, slug] = argv[++i].split(':')
@@ -155,6 +157,21 @@ function parseJsonResponse (raw) {
   return JSON.parse(m[0])
 }
 
+async function callLlmJson (cfg, opts) {
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const res = await callLlm(cfg, { ...opts, jsonMode: true })
+    if (res.finishReason === 'length' || !res.content) {
+      if (attempt === 2) throw new Error(`LLM JSON truncated or empty (finish_reason=${res.finishReason}, len=${res.content.length})`)
+      continue
+    }
+    try {
+      return { parsed: parseJsonResponse(res.content), raw: res }
+    } catch (err) {
+      if (attempt === 2) throw err
+    }
+  }
+}
+
 // ── Helpers ──────────────────────────────────────────────────────────────────
 function sha256 (text) {
   return crypto.createHash('sha256').update(text, 'utf8').digest('hex').slice(0, 16)
@@ -255,7 +272,17 @@ function loadVideoSourceFromRawDir (dirPath) {
   }
 
   const platform = id.startsWith('bilibili-') ? 'bilibili' : (id.startsWith('youtube-') ? 'youtube' : 'video')
-  const title = (meta.title || id).replace(/\s+/g, ' ').trim()
+  let title = (meta.title || '').replace(/\s+/g, ' ').trim()
+  if (!title || /^untitled video$/i.test(title)) {
+    const innerH1 = body.match(/^#\s+([^\n]+)/m)
+    if (innerH1 && !/^untitled video$/i.test(innerH1[1].trim())) {
+      title = innerH1[1].trim()
+    } else if (tldr) {
+      title = tldr.split(/[。.!?]|:\s/)[0].slice(0, 64).trim() || id
+    } else {
+      title = id
+    }
+  }
   const author = (meta.uploader || meta.channel || meta.author || 'Unknown').trim()
   const published = formatDate(meta.upload_date)
   const durationSec = Math.round(Number(meta.duration) || 0)
@@ -432,8 +459,7 @@ async function routeSingleVideo (cfg, src, topics) {
     previewBody
   ].filter(Boolean).join('\n')
 
-  const res = await callLlm(cfg, { system, user, temperature: 0.1, maxTokens: 4096, jsonMode: true })
-  const parsed = parseJsonResponse(res.content)
+  const { parsed } = await callLlmJson(cfg, { system, user, temperature: 0.1, maxTokens: 4096 })
   const validSlugs = new Set(eligible.map(t => t.slug))
   let chosen = validSlugs.has(parsed.topic) ? parsed.topic : 'none'
   // Only auto-attach on high confidence; medium/low falls back safely to card-only!
@@ -469,8 +495,7 @@ async function checkDeltaAgainstTopic (cfg, topic, currentWikiMd, newSrc) {
     newSrc.plainBody
   ].join('\n')
 
-  const res = await callLlm(cfg, { system, user, temperature: 0.1, maxTokens: 6144, jsonMode: true })
-  const parsed = parseJsonResponse(res.content)
+  const { parsed } = await callLlmJson(cfg, { system, user, temperature: 0.1, maxTokens: 6144 })
 
   const normSource = normalizeForQuoteMatch(newSrc.plainBody)
   const rawItems = Array.isArray(parsed.items) ? parsed.items : []
@@ -551,11 +576,7 @@ async function compileWikiTopicV3 (cfg, topic, topicSources, allTopicSlugs, { pr
     sourceBundle
   ].join('\n')
 
-  const res = await callLlm(cfg, { system, user, temperature: 0.2, maxTokens: 24576, jsonMode: true })
-  if (res.finishReason === 'length' || !res.content) {
-    throw new Error(`Compiler truncated or empty (finish_reason=${res.finishReason}, len=${res.content.length})`)
-  }
-  const parsed = parseJsonResponse(res.content)
+  const { parsed, raw: res } = await callLlmJson(cfg, { system, user, temperature: 0.2, maxTokens: 24576 })
   return {
     markdown: String(parsed.markdown || '').trim(),
     changeSummary: String(parsed.changeSummary || '').trim(),
@@ -978,6 +999,43 @@ async function main () {
     const noneCount = results.filter(r => r.topic === 'none').length
     const errCount = results.filter(r => r.topic === 'error').length
     console.log(`[route-report] Saved ${args.routeReport} | hits=${hitCount} | none(card-only)=${noneCount} | errors=${errCount}`)
+    return
+  }
+
+  // Mode 0b: --import-all-cards (Zero-LLM card-only backfill for unseen videos)
+  if (args.importAllCards) {
+    const existingCards = new Set(loadAllDiskSources(args.wikiDir).map(s => s.id))
+    const seen = new Set()
+    const addedPaths = []
+    let skippedEmpty = 0
+    for (const dir of args.sourceDirs) {
+      if (!fs.existsSync(dir)) continue
+      for (const e of fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+        if (!e.isDirectory()) continue
+        const id = e.name
+        if (seen.has(id) || existingCards.has(id)) continue
+        seen.add(id)
+        const src = loadVideoSourceFromRawDir(path.join(dir, id))
+        if (!src) {
+          skippedEmpty++
+          continue
+        }
+        const cardPath = path.join(args.wikiDir, 'sources', `${id}.md`)
+        if (!args.dryRun) {
+          fs.writeFileSync(cardPath, renderSourceMarkdown(src, []), 'utf8')
+          addedPaths.push(`sources/${id}.md`)
+        }
+      }
+    }
+    console.log(`[import-all-cards] Imported ${addedPaths.length} new card-only sources (skipped ${skippedEmpty} empty).`)
+    if (!args.dryRun && addedPaths.length > 0) {
+      const allSources = loadAllDiskSources(args.wikiDir)
+      fs.writeFileSync(path.join(args.wikiDir, 'index.md'), renderIndexMarkdown(manifest, allSources), 'utf8')
+      if (!args.skipGit) {
+        commitScopedFiles(args.wikiDir, [...addedPaths, 'index.md'], `source: backfill ${addedPaths.length} card-only video sources`)
+        console.log('[git] committed card-only backfill.')
+      }
+    }
     return
   }
 
