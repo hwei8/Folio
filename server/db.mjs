@@ -113,6 +113,16 @@ export class FolioDb {
     return this.db.prepare('SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?').all(limit).map(r => this._mapJob(r))
   }
 
+  deleteJob (id) {
+    const res = this.db.prepare('DELETE FROM jobs WHERE id = ?').run(id)
+    return (res.changes || 0) > 0
+  }
+
+  clearFailedJobs () {
+    const res = this.db.prepare(`DELETE FROM jobs WHERE capture_status IN ('failed', 'needs_capture')`).run()
+    return res.changes || 0
+  }
+
   getNextQueuedJob () {
     const row = this.db.prepare(`SELECT * FROM jobs WHERE capture_status = 'queued' ORDER BY created_at ASC LIMIT 1`).get()
     return row ? this._mapJob(row) : null

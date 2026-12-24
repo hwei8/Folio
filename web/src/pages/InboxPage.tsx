@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { RotateCcw } from 'lucide-react'
+import { RotateCcw, Trash2 } from 'lucide-react'
 import { api, kindLabel, type JobItem, type TopicSummary } from '../api'
 
 interface InboxPageProps {
@@ -89,14 +89,38 @@ export function InboxPage ({ topics, jobs, onRefreshJobs }: InboxPageProps) {
 
       {failed.length > 0 && (
         <section style={{ marginBottom: 24 }}>
-          <div className="eyebrow" style={{ padding: '0 0 8px' }}>需补采 / 失败 · {failed.length}</div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+            <div className="eyebrow" style={{ padding: 0 }}>需补采 / 失败 · {failed.length}</div>
+            <button
+              type="button"
+              className="icon-btn bordered"
+              style={{ color: 'var(--danger)' }}
+              onClick={() => api.clearFailedJobs().then(onRefreshJobs)}
+            >
+              <Trash2 size={13} /> 清空全部失败
+            </button>
+          </div>
           {failed.map(j => (
             <div key={j.id} className="job-card">
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
-                <div className="lib-title"><span className={`type-dot ${j.kind}`} /><span>{j.title || j.url}</span></div>
-                <button type="button" className="icon-btn bordered" onClick={() => api.retryJob(j.id).then(onRefreshJobs)}>
-                  <RotateCcw size={13} /> 重试
-                </button>
+                <div className="lib-title" style={{ minWidth: 0, flex: 1 }}>
+                  <span className={`type-dot ${j.kind}`} />
+                  <span>{j.title || j.url}</span>
+                </div>
+                <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                  <button type="button" className="icon-btn bordered" onClick={() => api.retryJob(j.id).then(onRefreshJobs)}>
+                    <RotateCcw size={13} /> 重试
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn bordered"
+                    style={{ color: 'var(--danger)' }}
+                    title="删除此条记录"
+                    onClick={() => api.deleteJob(j.id).then(onRefreshJobs)}
+                  >
+                    <Trash2 size={13} /> 删除
+                  </button>
+                </div>
               </div>
               <div style={{ fontSize: 13, color: 'var(--danger)', marginTop: 6 }}>✕ {j.errorMessage || j.stageMessage}</div>
             </div>
@@ -109,15 +133,25 @@ export function InboxPage ({ topics, jobs, onRefreshJobs }: InboxPageProps) {
         {done.length === 0 && <div style={{ color: 'var(--ink-3)', fontSize: 13.5 }}>暂无已完成的在线采集任务（历史 148 篇卡片已在卡片库中）。</div>}
         {done.map(j => (
           <div key={j.id} className="job-card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
-            <div style={{ minWidth: 0 }}>
+            <div style={{ minWidth: 0, flex: 1 }}>
               <div className="lib-title"><span className={`type-dot ${j.kind}`} /><span>{j.title}</span></div>
               <div style={{ fontSize: 12, color: 'var(--ink-3)', marginTop: 4 }}>
                 {kindLabel(j.kind)} · Wiki 状态：{j.wikiStatus} · {j.stageMessage}
               </div>
             </div>
-            <Link to={`/s/${encodeURIComponent(j.sourceId)}`} className="icon-btn bordered" style={{ textDecoration: 'none', flexShrink: 0 }}>
-              阅读 →
-            </Link>
+            <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+              <Link to={`/s/${encodeURIComponent(j.sourceId)}`} className="icon-btn bordered" style={{ textDecoration: 'none' }}>
+                阅读 →
+              </Link>
+              <button
+                type="button"
+                className="icon-btn bordered"
+                title="从队列移除（不删已发布卡片）"
+                onClick={() => api.deleteJob(j.id).then(onRefreshJobs)}
+              >
+                <Trash2 size={13} />
+              </button>
+            </div>
           </div>
         ))}
       </section>

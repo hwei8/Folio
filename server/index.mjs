@@ -238,6 +238,23 @@ export function createFolioServer ({
         return
       }
 
+      // ── Read-only Check if URL already exists in library (for Extension popup) ──
+      if (req.method === 'GET' && pathname === '/api/v1/check') {
+        const rawUrl = urlObj.searchParams.get('url') || ''
+        if (!rawUrl) return jsonResp(res, 200, { exists: false })
+        try {
+          const normalized = normalizeCapturePayload({ url: rawUrl })
+          const { sourceToTopics } = loadManifestTopicsMap(wikiDir)
+          const existing = loadUnifiedCard(wikiDir, normalized.sourceId, sourceToTopics)
+          if (existing) {
+            return jsonResp(res, 200, { exists: true, sourceId: existing.id, title: existing.title, topics: existing.topics })
+          }
+          return jsonResp(res, 200, { exists: false, sourceId: normalized.sourceId, kind: normalized.kind, platform: normalized.platform })
+        } catch {
+          return jsonResp(res, 200, { exists: false })
+        }
+      }
+
       // ── Captures (Extension + Web Cmd+K) ──
       if (req.method === 'POST' && pathname === '/api/v1/captures') {
         const raw = await readJsonBody(req)
@@ -264,10 +281,20 @@ export function createFolioServer ({
         const limit = Math.min(100, Number(urlObj.searchParams.get('limit') || 40))
         return jsonResp(res, 200, { jobs: db.listJobs(limit).map(sanitizeJob) })
       }
+      if (req.method === 'DELETE' && pathname === '/api/v1/jobs') {
+        const deleted = db.clearFailedJobs()
+        broadcast('job', { cleared: deleted })
+        return jsonResp(res, 200, { ok: true, deleted })
+      }
       const jobMatch = pathname.match(/^\/api\/v1\/jobs\/([^/]+)$/)
       if (req.method === 'GET' && jobMatch) {
         const job = db.getJob(jobMatch[1])
         return job ? jsonResp(res, 200, { job: sanitizeJob(job) }) : jsonResp(res, 404, { error: 'Job not found' })
+      }
+      if (req.method === 'DELETE' && jobMatch) {
+        const ok = db.deleteJob(jobMatch[1])
+        if (ok) broadcast('job', { deletedId: jobMatch[1] })
+        return ok ? jsonResp(res, 200, { ok: true, id: jobMatch[1] }) : jsonResp(res, 404, { error: 'Job not found' })
       }
       const jobRetryMatch = pathname.match(/^\/api\/v1\/jobs\/([^/]+)\/retry$/)
       if (req.method === 'POST' && jobRetryMatch) {

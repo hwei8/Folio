@@ -171,6 +171,8 @@ export const api = {
     }),
   getJobs: () => reqJson<{ jobs: JobItem[] }>('/api/v1/jobs?limit=50'),
   retryJob: (id: string) => reqJson<{ job: JobItem }>(`/api/v1/jobs/${encodeURIComponent(id)}/retry`, { method: 'POST' }),
+  deleteJob: (id: string) => reqJson<{ ok: boolean }>(`/api/v1/jobs/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  clearFailedJobs: () => reqJson<{ ok: boolean; deleted: number }>('/api/v1/jobs', { method: 'DELETE' }),
 
   search: (q: string, kind = '', topic = '') => {
     const qs = new URLSearchParams({ q })
