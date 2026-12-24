@@ -178,15 +178,43 @@ export async function summarizeEvidenceBundle (bundle, { llmConfig = null } = {}
   return summarizeArticle(cfg, bundle, gate.quality, warnings)
 }
 
+// ── Multimodal Audio Transcription (via OpenRouter Gemini 3.8 Flash input_audio) ─
+export async function transcribeAudioFile (filePath, { format = 'mp3', title = '', llmConfig = null } = {}) {
+  const cfg = llmConfig || resolveLlmConfig()
+  const b64 = fs.readFileSync(filePath).toString('base64')
+  const system = [
+    '你是一个精准的中文/双语语音转写助手。',
+    '任务：把给定音频完整、忠实地转写为带时间戳的分段字幕 JSON。',
+    '要求：按自然语义每 10–25 秒切一段，保留专有名词、数字与型号，绝不编造未说出的内容。',
+    '严格输出 JSON：{"segments": [{"startSec": 0, "endSec": 15, "text": "..."}]}。'
+  ].join('\n')
+
+  const userContent = [
+    { type: 'text', text: `请忠实转写以下音频（参考视频标题：${title || '未知'}）：` },
+    { type: 'input_audio', input_audio: { data: b64, format } }
+  ]
+
+  const { parsed } = await callMultimodalJson(cfg, { system, userContent, temperature: 0.1, maxTokens: 16384 })
+  const rawSegs = Array.isArray(parsed.segments) ? parsed.segments : []
+  return rawSegs.map((s, idx) => ({
+    id: `T${String(idx + 1).padStart(4, '0')}`,
+    startMs: Math.round((Number(s.startSec ?? s.start ?? 0)) * 1000),
+    endMs: Math.round((Number(s.endSec ?? s.end ?? ((s.startSec || 0) + 10))) * 1000),
+    text: String(s.text || '').trim()
+  })).filter(s => s.text)
+}
+
 async function summarizeVideo (cfg, bundle, quality, warnings) {
   const system = [
     SHARED_RULES,
     '',
     '【视频卡片专属规范】：',
+    '- **防张冠李戴首要核验**：先检查 `<transcript>` 的主题是否与 `<meta>` 的标题/简介明显吻合！如果字幕讲的是完全不相干的另一个视频（例如标题讲手机、字幕讲减肥），必须立即返回 `{"mismatch": true, "mismatchReason": "说明不匹配原因"}`，严禁硬总结！',
     '- 提炼作者的核心论证、机制解释、前后对比数据、画面中的图表/代码、以及适用边界。',
     '- 若提供了精选关键帧图片（带 [F0001 | MM:SS] 标签），只在对应小节真正讲到画面内容时将其 ID 填入该节 `frames` 字段，并为选中的帧写 ≤40 字客观画面描述（不评价，不选纯人像口播）。',
     '- 严格输出 JSON：',
     '{',
+    '  "mismatch": false,',
     '  "tldr": "≤60字，一句话说清核心结论与价值",',
     '  "timeline": [{"t": 0, "title": "≤14字章节名", "gist": "≤40字陈述句"}],',
     '  "sections": [{"heading": "陈述式标题", "t_start": 0, "prose": "150–400字连贯段落", "frames": ["F0001"]}],',
@@ -229,6 +257,13 @@ async function summarizeVideo (cfg, bundle, quality, warnings) {
   }
 
   const { parsed } = await callMultimodalJson(cfg, { system, userContent })
+  if (parsed.mismatch) {
+    return {
+      ok: false,
+      status: 'needs_capture',
+      reason: `字幕与视频标题明显不匹配（已拦截防张冠李戴）：${parsed.mismatchReason || '疑似抓取到错误的字幕轨'}`
+    }
+  }
   const frameIndex = new Map(frames.map(f => [f.id, f]))
   const validFrames = (parsed.frames || [])
     .filter(f => frameIndex.has(f.id))

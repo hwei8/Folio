@@ -8,8 +8,8 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { renderCardToMarkdown } from './contracts.mjs'
-import { cleanupJobCache, extractHighSignalKeyframes, fetchVideoViaYtDlp, fetchWebArticleFallback } from './media.mjs'
-import { summarizeEvidenceBundle } from './summarizer.mjs'
+import { cleanupJobCache, downloadAndCompressAudio, extractHighSignalKeyframes, fetchVideoViaYtDlp, fetchWebArticleFallback } from './media.mjs'
+import { summarizeEvidenceBundle, transcribeAudioFile } from './summarizer.mjs'
 
 const execFileAsync = promisify(execFile)
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -86,9 +86,26 @@ export class FolioWorker extends EventEmitter {
         coverage: payload.coverage || {}
       }
 
-      // ── Step 1: Fill missing fields cleanly (Chrome Extension first, server fallback second)
+      // ── Step 1: Fill missing fields cleanly (Chrome Extension first, audio transcription / yt-dlp fallback second)
       if (bundle.kind === 'video') {
-        const hasSubs = bundle.transcriptSegments.length > 0
+        let hasSubs = bundle.transcriptSegments.length > 0
+        const audioStreamUrl = payload.video?.audioStreamUrl || ''
+
+        if (!hasSubs && audioStreamUrl) {
+          this._update(job.id, { captureStatus: 'extracting', progress: 32, stageMessage: '无平台字幕，正在下载低码率音频并多模态转写…', warnings })
+          try {
+            const audio = await downloadAndCompressAudio(audioStreamUrl, jobCacheDir, { referer: bundle.canonicalUrl })
+            this._update(job.id, { captureStatus: 'extracting', progress: 48, stageMessage: `音频压缩完成（${(audio.bytes / 1024 / 1024).toFixed(1)} MB），云端转写中…` })
+            const segs = await transcribeAudioFile(audio.filePath, { format: audio.format, title: bundle.metadata.title })
+            if (segs.length > 0) {
+              bundle.transcriptSegments = segs
+              hasSubs = true
+            }
+          } catch (audioErr) {
+            warnings.push(`音频流转写失败：${String(audioErr.message || audioErr).slice(0, 120)}`)
+          }
+        }
+
         if (!hasSubs || !bundle.metadata.title) {
           this._update(job.id, { captureStatus: 'extracting', progress: 30, stageMessage: hasSubs ? '补齐视频元数据…' : '浏览器未获字幕，尝试 yt-dlp 兜底…' })
           const fb = await fetchVideoViaYtDlp(bundle.canonicalUrl, jobCacheDir, {

@@ -133,25 +133,23 @@
         let mixinKey = ''
         try { mixinKey = await getWbiMixinKey() } catch {}
 
-        // Try WBI-signed /x/player/wbi/v2 first, then unsigned /x/player/v2 fallback
+        // ONLY use WBI-signed /x/player/wbi/v2! (Legacy /x/player/v2 truncates 64-bit CIDs > 2^32 and returns wrong videos' subtitles!)
         let subList = []
         let playerCode = null
-        const endpoints = []
         if (mixinKey) {
-          const qs = signWbiParams({ bvid, cid, ...(aid ? { aid } : {}) }, mixinKey)
-          endpoints.push(`https://api.bilibili.com/x/player/wbi/v2?${qs}`)
-        }
-        endpoints.push(`https://api.bilibili.com/x/player/v2?bvid=${bvid}&cid=${cid}`)
-
-        for (const ep of endpoints) {
           try {
-            const plResp = await fetch(ep, { credentials: 'include' })
+            const qs = signWbiParams({ bvid, cid }, mixinKey)
+            const plResp = await fetch(`https://api.bilibili.com/x/player/wbi/v2?${qs}`, { credentials: 'include' })
             const plJson = await plResp.json()
             playerCode = plJson?.code
-            const list = plJson?.data?.subtitle?.subtitles || []
-            if (list.length > 0) {
-              subList = list
-              break
+            const d = plJson?.data
+            // Strict identity verification: bvid and cid MUST match to prevent cross-video subtitle collision
+            const bvidOk = !d?.bvid || d.bvid === bvid
+            const cidOk = !d?.cid || String(d.cid) === String(cid)
+            if (bvidOk && cidOk && Array.isArray(d?.subtitle?.subtitles)) {
+              subList = d.subtitle.subtitles
+            } else if (!bvidOk || !cidOk) {
+              warnings.push(`检测到 B站字幕接口返回不匹配的 cid/bvid，已丢弃防张冠李戴`)
             }
           } catch {}
         }
@@ -187,36 +185,46 @@
               coverage: { transcript: 'missing', warnings }
             }
           }
-        } else if (mixinKey && upMid) {
-          // Fallback: Bilibili AI Video Conclusion outline (for videos that have AI outline even without subtitle track)
+        }
+
+        // If truly no CC/AI subtitle track exists, grab ephemeral low-bitrate DASH audio stream URL for server audio transcription!
+        let audioStreamUrl = ''
+        if (segments.length === 0 && mixinKey) {
           try {
-            const cqs = signWbiParams({ bvid, cid, up_mid: upMid }, mixinKey)
-            const cResp = await fetch(`https://api.bilibili.com/x/web-interface/view/conclusion/get?${cqs}`, { credentials: 'include' })
-            const cJson = await cResp.json()
-            const modelRes = cJson?.data?.model_result
-            if (modelRes?.summary || (modelRes?.outline && modelRes.outline.length > 0)) {
-              const outSegs = []
-              let idx = 1
-              if (modelRes.summary) {
-                outSegs.push({ id: `T${String(idx++).padStart(4, '0')}`, startMs: 0, endMs: 5000, text: `[B站AI总览] ${cleanText(modelRes.summary)}` })
-              }
-              for (const sec of modelRes.outline || []) {
-                const startMs = Math.round((Number(sec.timestamp) || 0) * 1000)
-                const parts = (sec.part_outline || []).map(p => cleanText(p.content)).filter(Boolean).join('；')
-                const line = `${cleanText(sec.title)}：${parts}`.trim()
-                if (line) outSegs.push({ id: `T${String(idx++).padStart(4, '0')}`, startMs, endMs: startMs + 10000, text: line })
-              }
-              if (outSegs.length > 0) {
-                segments = outSegs
-                subtitleOrigin = 'automatic'
-                warnings.push('原视频无 CC/AI 逐句字幕，已回退采用 B站官方 AI 章节大纲')
-              }
+            const pqs = signWbiParams({ bvid, cid, fnval: 16, qn: 64 }, mixinKey)
+            const playResp = await fetch(`https://api.bilibili.com/x/player/wbi/playurl?${pqs}`, { credentials: 'include' })
+            const playJson = await playResp.json()
+            const audios = playJson?.data?.dash?.audio || []
+            if (audios.length > 0) {
+              // Pick smallest bandwidth audio stream (~64kbps) for fast download & Gemini audio transcription
+              const sorted = [...audios].sort((a, b) => (a.bandwidth || 0) - (b.bandwidth || 0))
+              audioStreamUrl = sorted[0]?.baseUrl || sorted[0]?.base_url || ''
             }
           } catch {}
         }
 
-        if (segments.length === 0) {
-          warnings.push(`B站字幕接口返回 0 条字幕（code=${playerCode}，该视频可能尚未生成 AI 字幕）`)
+        if (segments.length === 0 && !audioStreamUrl) {
+          warnings.push(`B站字幕接口返回 0 条字幕（code=${playerCode}，且未获取到音频流）`)
+        } else if (segments.length === 0 && audioStreamUrl) {
+          warnings.push('原视频暂无 B站 CC/AI 字幕，已捕获低码率音频流交由云端多模态音频转写')
+        }
+
+        return {
+          schemaVersion: 1,
+          kind: 'video',
+          platform: 'bilibili',
+          url,
+          externalId: bvid || undefined,
+          metadata: { title, author, publishedAt, description, durationMs, tags },
+          video: {
+            part: { index: pParam, cid: cid || undefined },
+            audioStreamUrl: audioStreamUrl || undefined,
+            transcript: segments.length ? { language: 'zh', origin: subtitleOrigin, segments } : undefined
+          },
+          coverage: {
+            transcript: segments.length ? 'complete' : 'missing',
+            warnings
+          }
         }
       }
     }

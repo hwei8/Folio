@@ -267,3 +267,37 @@ export function cleanupJobCache (jobCacheDir) {
     // Non-fatal cleanup
   }
 }
+
+// ── Download Ephemeral Audio Stream & Transcode to Compact 32kbps Mono MP3 ──
+export async function downloadAndCompressAudio (audioUrl, jobCacheDir, { referer = 'https://www.bilibili.com/' } = {}) {
+  const parsed = new URL(audioUrl)
+  if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('Invalid audio stream URL')
+  fs.mkdirSync(jobCacheDir, { recursive: true })
+  const rawFile = path.join(jobCacheDir, 'raw_audio.m4s')
+  const mp3File = path.join(jobCacheDir, 'audio_32k.mp3')
+
+  const resp = await fetch(audioUrl, {
+    headers: {
+      Referer: referer,
+      'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36'
+    },
+    signal: AbortSignal.timeout(90000)
+  })
+  if (!resp.ok) throw new Error(`Audio stream HTTP ${resp.status}`)
+  const buf = Buffer.from(await resp.arrayBuffer())
+  fs.writeFileSync(rawFile, buf)
+
+  const ok = await hasBinary('ffmpeg')
+  if (!ok) return { filePath: rawFile, format: 'mp4', bytes: buf.length }
+
+  await execFileAsync('ffmpeg', [
+    '-i', rawFile,
+    '-ac', '1',
+    '-ar', '16000',
+    '-b:a', '32k',
+    '-y', mp3File
+  ], { timeout: 60000 })
+
+  try { fs.unlinkSync(rawFile) } catch {}
+  return { filePath: mp3File, format: 'mp3', bytes: fs.statSync(mp3File).size }
+}
