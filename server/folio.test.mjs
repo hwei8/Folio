@@ -170,3 +170,50 @@ test('parseYouTubeCaptionText parses both timedtext format=3 XML and JSON3 capti
   assert.equal(segsJson.length, 1)
   assert.equal(segsJson[0].text, 'Benchmark chart')
 })
+
+test('Library sort modes (default newest with unknown at bottom) and DELETE /api/v1/sources/:id cleanup', async () => {
+  const tmpWiki = fs.mkdtempSync(path.join(os.tmpdir(), 'folio-wiki-del-'))
+  const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), 'folio-data-del-'))
+  fs.mkdirSync(path.join(tmpWiki, 'cards'), { recursive: true })
+  fs.mkdirSync(path.join(tmpWiki, 'sources'), { recursive: true })
+  fs.mkdirSync(path.join(tmpWiki, 'assets', 'src-mid'), { recursive: true })
+  fs.writeFileSync(path.join(tmpWiki, 'wiki-manifest.json'), JSON.stringify({
+    schemaVersion: 3,
+    topics: [{ slug: 'TestTopic', title: 'TestTopic', sourceIds: ['src-mid'], unadoptedSources: [], excludedSourceIds: [] }]
+  }))
+  const mkCard = (id, published, capturedAt, title) => {
+    fs.writeFileSync(path.join(tmpWiki, 'cards', `${id}.json`), JSON.stringify({ id, kind: 'video', platform: 'bilibili', title, author: 'A', published, capturedAt, url: 'https://example.com', quality: 'complete' }))
+    fs.writeFileSync(path.join(tmpWiki, 'sources', `${id}.md`), `# ${title}\n`)
+  }
+  mkCard('src-old', '2024-01-01', '2026-01-01T00:00:00Z', 'Alpha Old')
+  mkCard('src-mid', '2026-05-10', '2026-05-12T00:00:00Z', 'Gamma Mid')
+  mkCard('src-new', '2026-12-23', '2026-12-23T00:00:00Z', 'Beta New')
+  mkCard('src-unk', 'unknown', '2026-12-24T00:00:00Z', 'Delta Unknown')
+  fs.writeFileSync(path.join(tmpWiki, 'assets', 'src-mid', 'F0001.webp'), 'fake')
+
+  const { server, worker } = createFolioServer({ wikiDir: tmpWiki, dataDir: tmpData, skipWikiCompile: true, skipGit: true })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const base = `http://127.0.0.1:${server.address().port}`
+  try {
+    const newest = await fetch(`${base}/api/v1/sources`).then(r => r.json())
+    assert.deepEqual(newest.items.map(i => i.id), ['src-new', 'src-mid', 'src-old', 'src-unk'])
+
+    const oldest = await fetch(`${base}/api/v1/sources?sort=oldest`).then(r => r.json())
+    assert.deepEqual(oldest.items.map(i => i.id), ['src-old', 'src-mid', 'src-new', 'src-unk'])
+
+    const captured = await fetch(`${base}/api/v1/sources?sort=captured`).then(r => r.json())
+    assert.equal(captured.items[0].id, 'src-unk')
+
+    const del = await fetch(`${base}/api/v1/sources/src-mid`, { method: 'DELETE' }).then(r => r.json())
+    assert.equal(del.ok, true)
+    assert.equal(fs.existsSync(path.join(tmpWiki, 'cards', 'src-mid.json')), false)
+    assert.equal(fs.existsSync(path.join(tmpWiki, 'assets', 'src-mid')), false)
+    const manifestAfter = JSON.parse(fs.readFileSync(path.join(tmpWiki, 'wiki-manifest.json'), 'utf8'))
+    assert.deepEqual(manifestAfter.topics[0].sourceIds, [])
+  } finally {
+    worker.stop()
+    await new Promise(resolve => server.close(resolve))
+    fs.rmSync(tmpWiki, { recursive: true, force: true })
+    fs.rmSync(tmpData, { recursive: true, force: true })
+  }
+})

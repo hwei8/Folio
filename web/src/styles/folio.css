@@ -386,6 +386,44 @@ button { font-family: inherit; }
 }
 .lib-row:hover, .lib-row.selected { background: var(--bg); }
 .lib-row.compact { padding: 8px 10px; }
+.lib-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+.lib-delete-btn {
+  appearance: none;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-3);
+  border-radius: 6px;
+  padding: 5px 7px;
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  opacity: 0.35;
+  transition: opacity 0.14s, color 0.14s, background 0.14s, border-color 0.14s;
+}
+.lib-row:hover .lib-delete-btn,
+.lib-row.selected .lib-delete-btn,
+.lib-delete-btn:focus-visible,
+.lib-delete-btn.armed {
+  opacity: 1;
+}
+.lib-delete-btn:hover {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  border-color: color-mix(in srgb, var(--danger) 30%, transparent);
+}
+.lib-delete-btn.armed {
+  color: #fff;
+  background: var(--danger);
+  border-color: var(--danger);
+  padding: 5px 9px;
+}
 .lib-row-body { min-width: 0; flex: 1; }
 .lib-title {
   font-size: 15px;

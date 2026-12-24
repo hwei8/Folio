@@ -151,7 +151,7 @@ export default function App () {
             path="/wiki/:slug"
             element={<WikiPage onPeekSource={setPeekSourceId} serifMode={serifMode} onToggleSerif={toggleSerif} onRefreshTopics={refreshTopics} />}
           />
-          <Route path="/library" element={<LibraryPage topics={topics} onPeekSource={setPeekSourceId} />} />
+          <Route path="/library" element={<LibraryPage topics={topics} onPeekSource={setPeekSourceId} onRefreshTopics={refreshTopics} />} />
           <Route
             path="/s/:id"
             element={<ReaderPage topics={topics} serifMode={serifMode} onToggleSerif={toggleSerif} onRefreshTopics={refreshTopics} />}

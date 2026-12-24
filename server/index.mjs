@@ -134,7 +134,12 @@ export function createFolioServer ({
     })
   }
 
-  function listAllSources ({ kind = '', topic = '', status = '', q = '', limit = 200, offset = 0 } = {}) {
+  function validDateKey (d) {
+    const s = String(d || '').trim().slice(0, 10)
+    return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : ''
+  }
+
+  function listAllSources ({ kind = '', topic = '', status = '', q = '', sort = 'newest', limit = 200, offset = 0 } = {}) {
     const { sourceToTopics } = loadManifestTopicsMap(wikiDir)
     const ids = new Set()
     for (const sub of ['cards', 'sources']) {
@@ -160,6 +165,13 @@ export function createFolioServer ({
         if (!hay.includes(qLower)) continue
       }
       const firstFrame = card.frames?.[0]?.assetPath || ''
+      let capturedAt = card.capturedAt || ''
+      if (!capturedAt) {
+        const statTarget = fs.existsSync(path.join(wikiDir, 'cards', `${id}.json`))
+          ? path.join(wikiDir, 'cards', `${id}.json`)
+          : path.join(wikiDir, 'sources', `${id}.md`)
+        try { capturedAt = fs.statSync(statTarget).mtime.toISOString() } catch {}
+      }
       items.push({
         id: card.id,
         kind: card.kind,
@@ -167,6 +179,7 @@ export function createFolioServer ({
         title: card.title,
         author: card.author,
         published: card.published,
+        capturedAt,
         duration: card.duration || '',
         readMinutes: card.readMinutes || 0,
         commentCount: card.commentCount || 0,
@@ -179,7 +192,31 @@ export function createFolioServer ({
       })
     }
 
-    items.sort((a, b) => (b.published || '').localeCompare(a.published || '') || a.id.localeCompare(b.id))
+    if (sort === 'oldest') {
+      items.sort((a, b) => {
+        const da = validDateKey(a.published)
+        const dbDate = validDateKey(b.published)
+        if (da && dbDate && da !== dbDate) return da.localeCompare(dbDate)
+        if (da && !dbDate) return -1
+        if (!da && dbDate) return 1
+        return (a.capturedAt || '').localeCompare(b.capturedAt || '') || a.id.localeCompare(b.id)
+      })
+    } else if (sort === 'captured') {
+      items.sort((a, b) => (b.capturedAt || '').localeCompare(a.capturedAt || '') || a.id.localeCompare(b.id))
+    } else if (sort === 'title') {
+      items.sort((a, b) => (a.title || '').localeCompare(b.title || '', 'zh-Hans-CN') || a.id.localeCompare(b.id))
+    } else {
+      // Default: newest first (valid YYYY-MM-DD descending, unknown pushed to bottom)
+      items.sort((a, b) => {
+        const da = validDateKey(a.published)
+        const dbDate = validDateKey(b.published)
+        if (da && dbDate && da !== dbDate) return dbDate.localeCompare(da)
+        if (da && !dbDate) return -1
+        if (!da && dbDate) return 1
+        return (b.capturedAt || '').localeCompare(a.capturedAt || '') || a.id.localeCompare(b.id)
+      })
+    }
+
     return {
       total: items.length,
       counts: {
@@ -312,6 +349,7 @@ export function createFolioServer ({
           topic: urlObj.searchParams.get('topic') || '',
           status: urlObj.searchParams.get('status') || '',
           q: urlObj.searchParams.get('q') || '',
+          sort: urlObj.searchParams.get('sort') || 'newest',
           limit: Number(urlObj.searchParams.get('limit') || 200),
           offset: Number(urlObj.searchParams.get('offset') || 0)
         }))
@@ -355,6 +393,57 @@ export function createFolioServer ({
         const { sourceToTopics } = loadManifestTopicsMap(wikiDir)
         const card = loadUnifiedCard(wikiDir, srcMatch[1], sourceToTopics)
         return card ? jsonResp(res, 200, { source: card }) : jsonResp(res, 404, { error: 'Source not found' })
+      }
+      if (req.method === 'DELETE' && srcMatch) {
+        const id = srcMatch[1]
+        const cardFile = safeResolveUnder(path.join(wikiDir, 'cards'), `${id}.json`)
+        const sourceFile = safeResolveUnder(path.join(wikiDir, 'sources'), `${id}.md`)
+        const evidenceFile = safeResolveUnder(path.join(wikiDir, 'evidence'), `${id}.json`)
+        const assetsDir = safeResolveUnder(path.join(wikiDir, 'assets'), id)
+
+        const targets = [cardFile, sourceFile, evidenceFile, assetsDir].filter(Boolean)
+        const existed = targets.some(p => fs.existsSync(p))
+        if (!existed) return jsonResp(res, 404, { error: 'Source not found' })
+
+        for (const p of targets) {
+          if (fs.existsSync(p)) fs.rmSync(p, { recursive: true, force: true })
+        }
+
+        // Remove membership from wiki-manifest.json if present
+        const { manifest } = loadManifestTopicsMap(wikiDir)
+        let manifestChanged = false
+        for (const t of manifest.topics || []) {
+          const beforeS = (t.sourceIds || []).length
+          const beforeU = (t.unadoptedSources || []).length
+          const beforeE = (t.excludedSourceIds || []).length
+          t.sourceIds = (t.sourceIds || []).filter(x => x !== id)
+          t.unadoptedSources = (t.unadoptedSources || []).filter(u => u.id !== id)
+          t.excludedSourceIds = (t.excludedSourceIds || []).filter(x => x !== id)
+          if (t.sourceIds.length !== beforeS || t.unadoptedSources.length !== beforeU || t.excludedSourceIds.length !== beforeE) {
+            manifestChanged = true
+          }
+        }
+        if (manifestChanged) {
+          manifest.updatedAt = new Date().toISOString()
+          fs.writeFileSync(path.join(wikiDir, 'wiki-manifest.json'), JSON.stringify(manifest, null, 2) + '\n', 'utf8')
+        }
+
+        db.rebuildIndexFromWiki(wikiDir)
+
+        if (!skipGit) {
+          try {
+            const rels = [`cards/${id}.json`, `sources/${id}.md`, `evidence/${id}.json`, `assets/${id}`]
+            if (manifestChanged) rels.push('wiki-manifest.json')
+            await execFileAsync('git', ['-C', wikiDir, 'add', '-A', '--', ...rels])
+            const { stdout } = await execFileAsync('git', ['-C', wikiDir, 'diff', '--cached', '--name-only'])
+            if (stdout.trim()) {
+              await execFileAsync('git', ['-C', wikiDir, 'commit', '-m', `source: delete ${id}`])
+            }
+          } catch {}
+        }
+
+        broadcast('wiki-updated', { deletedSourceId: id })
+        return jsonResp(res, 200, { ok: true, id })
       }
 
       // ── Topics (Wiki Handbooks) ──

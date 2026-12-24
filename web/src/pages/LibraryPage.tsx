@@ -1,33 +1,70 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { Trash2 } from 'lucide-react'
 import { api, kindLabel, type SourceKind, type SourceSummary, type TopicSummary } from '../api'
 
 interface LibraryPageProps {
   topics: TopicSummary[]
   onPeekSource: (id: string) => void
+  onRefreshTopics: () => void
 }
 
-export function LibraryPage ({ topics, onPeekSource }: LibraryPageProps) {
+type SortMode = 'newest' | 'oldest' | 'captured' | 'title'
+
+export function LibraryPage ({ topics, onPeekSource, onRefreshTopics }: LibraryPageProps) {
   const [items, setItems] = useState<SourceSummary[]>([])
   const [counts, setCounts] = useState<Record<string, number>>({})
   const [kind, setKind] = useState<string>('')
   const [topic, setTopic] = useState<string>('')
   const [status, setStatus] = useState<string>('')
+  const [sort, setSort] = useState<SortMode>('newest')
   const [q, setQ] = useState<string>('')
   const [compact, setCompact] = useState(false)
   const [selectedIdx, setSelectedIdx] = useState(-1)
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string>('')
+  const [deletingId, setDeletingId] = useState<string>('')
   const navigate = useNavigate()
 
   useEffect(() => {
     const t = setTimeout(() => {
-      api.getSources({ kind, topic, status, q, limit: 300 }).then(r => {
+      api.getSources({ kind, topic, status, sort, q, limit: 300 }).then(r => {
         setItems(r.items)
         setCounts(r.counts)
         setSelectedIdx(-1)
       }).catch(() => {})
     }, 80)
     return () => clearTimeout(t)
-  }, [kind, topic, status, q])
+  }, [kind, topic, status, sort, q])
+
+  useEffect(() => {
+    if (!confirmDeleteId) return
+    const timer = setTimeout(() => setConfirmDeleteId(''), 4000)
+    return () => clearTimeout(timer)
+  }, [confirmDeleteId])
+
+  async function handleDeleteClick (e: React.MouseEvent, s: SourceSummary) {
+    e.stopPropagation()
+    if (confirmDeleteId !== s.id) {
+      setConfirmDeleteId(s.id)
+      return
+    }
+    setDeletingId(s.id)
+    try {
+      await api.deleteSource(s.id)
+      setItems(prev => prev.filter(item => item.id !== s.id))
+      setCounts(prev => ({
+        ...prev,
+        all: Math.max(0, (prev.all || 0) - 1),
+        [s.kind]: Math.max(0, (prev[s.kind] || 0) - 1)
+      }))
+      setConfirmDeleteId('')
+      onRefreshTopics()
+    } catch (err) {
+      console.error('Failed to delete source:', err)
+    } finally {
+      setDeletingId('')
+    }
+  }
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -92,6 +129,12 @@ export function LibraryPage ({ topics, onPeekSource }: LibraryPageProps) {
             <option value="unclassified">仅存卡片（未归类）</option>
             <option value="partial">数据残缺 partial</option>
           </select>
+          <select className="select-inline" value={sort} onChange={e => setSort(e.target.value as SortMode)} title="排序方式">
+            <option value="newest">发布：由新到旧</option>
+            <option value="oldest">发布：由旧到新</option>
+            <option value="captured">收录：由新到旧</option>
+            <option value="title">标题 A–Z</option>
+          </select>
           <input
             className="input-inline"
             type="search"
@@ -112,6 +155,7 @@ export function LibraryPage ({ topics, onPeekSource }: LibraryPageProps) {
       <div>
         {items.map((s, idx) => {
           const dim = dimensionText(s)
+          const isArmed = confirmDeleteId === s.id
           return (
             <div
               key={s.id}
@@ -139,7 +183,19 @@ export function LibraryPage ({ topics, onPeekSource }: LibraryPageProps) {
                     : <span style={{ color: 'var(--ink-3)' }}>未归类</span>}
                 </div>
               </div>
-              {!compact && s.thumbnail && <img src={s.thumbnail} alt="" className="lib-thumb" loading="lazy" />}
+              <div className="lib-row-actions">
+                {!compact && s.thumbnail && <img src={s.thumbnail} alt="" className="lib-thumb" loading="lazy" />}
+                <button
+                  type="button"
+                  className={`lib-delete-btn ${isArmed ? 'armed' : ''}`}
+                  disabled={deletingId === s.id}
+                  onClick={e => void handleDeleteClick(e, s)}
+                  title={isArmed ? '再次点击确认永久删除此卡片' : '删除此卡片'}
+                >
+                  <Trash2 size={14} />
+                  {isArmed && <span>{deletingId === s.id ? '删除中…' : '确认删除'}</span>}
+                </button>
+              </div>
             </div>
           )
         })}

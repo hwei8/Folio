@@ -26,6 +26,7 @@ export interface TopicRefItem {
   title: string
   author: string
   published: string
+  capturedAt?: string
   duration: string
   tldr: string
   url: string
@@ -43,6 +44,7 @@ export interface SourceSummary {
   title: string
   author: string
   published: string
+  capturedAt?: string
   duration: string
   readMinutes: number
   commentCount: number
@@ -164,6 +166,7 @@ export const api = {
     return reqJson<{ total: number; counts: Record<string, number>; items: SourceSummary[] }>(`/api/v1/sources?${qs}`)
   },
   getSource: (id: string) => reqJson<{ source: UnifiedCard }>(`/api/v1/sources/${encodeURIComponent(id)}`),
+  deleteSource: (id: string) => reqJson<{ ok: boolean; id: string }>(`/api/v1/sources/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   setSourceTopics: (id: string, topics: string[]) =>
     reqJson<{ ok: boolean; topics: string[] }>(`/api/v1/sources/${encodeURIComponent(id)}/topics`, {
       method: 'POST',
