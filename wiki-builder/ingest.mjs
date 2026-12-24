@@ -520,14 +520,15 @@ async function compileWikiTopicV3 (cfg, topic, topicSources, allTopicSlugs, { pr
 
   const user = [
     `词条标题：${topic.title}（volatility: ${topic.volatility}）`,
-    `范围界定：收 ${topic.include}；不收 ${topic.exclude || '无关内容'}`,
+    `词条定位：${topic.description || topic.include}`,
+    `【重要】：以下全部来源均已确认归属本专题（包括用户手动指定归入的新来源），严禁以“超出收录范围”为由把任何带实质新内容的来源丢进 unadopted；unadopted 仅限内容与其他来源高度重复、毫无新信息的来源。`,
     `可关联的其他 Wiki 词条 slug：${otherTopics.join(', ') || '无'}`,
     skeletonNote,
     deltaNote,
     '可用角标编号对照（正文中只用 [^1] ~ [^' + topicSources.length + ']）：',
     refList,
     '',
-    '以下是全部完整原始视频素材（已去冗余链接，无截断）：',
+    '以下是全部完整原始素材（已去冗余链接，无截断）：',
     '',
     sourceBundle
   ].join('\n')

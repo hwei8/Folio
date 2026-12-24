@@ -94,6 +94,75 @@ function decodeHtmlEntities (s) {
     .replace(/&nbsp;/g, ' ')
 }
 
+// ── X / Twitter Fallback via FxTwitter API (supports both standard Tweets & Long-form X Articles!) ─
+export async function fetchXFallback (url) {
+  const m = String(url || '').match(/(?:x\.com|twitter\.com)\/([A-Za-z0-9_]+)\/status\/(\d+)/i)
+  if (!m) return null
+  const [, handle, statusId] = m
+  const resp = await fetch(`https://api.fxtwitter.com/${encodeURIComponent(handle)}/status/${encodeURIComponent(statusId)}`, {
+    headers: { 'User-Agent': 'FolioKnowledgeWorkbench/2.0' },
+    signal: AbortSignal.timeout(15000)
+  })
+  if (!resp.ok) return null
+  const data = await resp.json()
+  const tweet = data?.tweet
+  if (!tweet) return null
+
+  const author = tweet.author?.screen_name ? `@${tweet.author.screen_name}` : `@${handle}`
+  const publishedAt = tweet.created_timestamp
+    ? new Date(Number(tweet.created_timestamp) * 1000).toISOString().slice(0, 10)
+    : (tweet.created_at ? new Date(tweet.created_at).toISOString().slice(0, 10) : '')
+
+  // Case 1: Long-form X Article (Notes / Essay)
+  if (tweet.article?.content?.blocks?.length) {
+    const rawBlocks = tweet.article.content.blocks
+    const blocks = []
+    let idx = 1
+    for (const b of rawBlocks) {
+      const text = String(b.text || '').replace(/\s+/g, ' ').trim()
+      if (!text) continue
+      const t = String(b.type || '')
+      blocks.push({
+        id: `P${String(idx++).padStart(3, '0')}`,
+        type: t.startsWith('header') ? 'heading' : t === 'blockquote' ? 'quote' : t === 'code-block' ? 'code' : 'paragraph',
+        text
+      })
+    }
+    return {
+      kind: 'article',
+      metadata: {
+        title: String(tweet.article.title || tweet.text || `X Article ${statusId}`).trim(),
+        author,
+        siteName: 'X Article',
+        publishedAt
+      },
+      blocks,
+      posts: []
+    }
+  }
+
+  // Case 2: Standard Tweet (+ optional Quoted Tweet)
+  const posts = []
+  const mainText = String(tweet.raw_text?.text || tweet.text || '').trim()
+  if (mainText) {
+    posts.push({ id: 'TW1', role: 'main', author, text: mainText, publishedAt, permalink: tweet.url || url })
+  }
+  if (tweet.quote?.text) {
+    const qAuthor = tweet.quote.author?.screen_name ? `@${tweet.quote.author.screen_name}` : 'quoted'
+    posts.push({ id: 'TW2', role: 'reply', author: qAuthor, text: `[引用推文] ${tweet.quote.text}`, publishedAt, permalink: tweet.quote.url || url })
+  }
+  return {
+    kind: 'thread',
+    metadata: {
+      title: mainText.slice(0, 72) || `X Post ${statusId}`,
+      author,
+      publishedAt
+    },
+    blocks: [],
+    posts
+  }
+}
+
 // ── YouTube Innertube Native Fetcher (Metadata + Full Timestamped Captions in ~1.5s) ─
 export function parseYouTubeCaptionText (raw) {
   const trimmed = String(raw || '').trim()

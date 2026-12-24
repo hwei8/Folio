@@ -621,7 +621,7 @@ async function summarizeArticle (cfg, bundle, quality, warnings) {
       id: bundle.sourceId,
       schemaVersion: 2,
       kind: 'article',
-      platform: 'web',
+      platform: bundle.platform || 'web',
       siteName: bundle.metadata.siteName || '',
       title: bundle.metadata.title || bundle.sourceId,
       author: bundle.metadata.author || bundle.metadata.siteName || 'Web',

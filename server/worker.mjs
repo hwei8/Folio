@@ -18,6 +18,7 @@ import {
   fetchBilibiliPublicView,
   fetchVideoViaYtDlp,
   fetchWebArticleFallback,
+  fetchXFallback,
   fetchYouTubeInnertube,
   resolveYtDlpVideoStreamUrl
 } from './media.mjs'
@@ -273,6 +274,21 @@ export class FolioWorker extends EventEmitter {
               }
             }
           }
+        }
+      } else if (bundle.platform === 'x' && bundle.posts.length === 0 && bundle.blocks.length === 0) {
+        this._update(job.id, { captureStatus: 'extracting', progress: 35, stageMessage: '正在通过 X 服务端兜底拉取推文/长文正文…' })
+        const xData = await fetchXFallback(bundle.canonicalUrl)
+        if (xData) {
+          if (xData.kind === 'article' && xData.blocks.length > 0) {
+            bundle.kind = 'article'
+            bundle.blocks = xData.blocks
+          } else if (xData.posts.length > 0) {
+            bundle.posts = xData.posts
+          }
+          if (xData.metadata.title) bundle.metadata.title = xData.metadata.title
+          if (xData.metadata.author) bundle.metadata.author = xData.metadata.author
+          if (xData.metadata.publishedAt) bundle.metadata.publishedAt = xData.metadata.publishedAt
+          if (xData.metadata.siteName) bundle.metadata.siteName = xData.metadata.siteName
         }
       } else if (bundle.kind === 'article' && bundle.blocks.length === 0) {
         this._update(job.id, { captureStatus: 'extracting', progress: 35, stageMessage: '服务端抓取网页正文…' })

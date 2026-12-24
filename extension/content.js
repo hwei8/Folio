@@ -467,24 +467,76 @@
     }
   }
 
-  // ── 4. X / Twitter Thread Adapter ───────────────────────────────────────
+  // ── 4. X / Twitter Thread & Long-form X Article Adapter ─────────────────
   function captureX () {
+    const statusMatch = url.match(/\/status\/(\d+)/)
+    const externalId = statusMatch ? statusMatch[1] : undefined
+    const handleFromUrl = url.match(/(?:x\.com|twitter\.com)\/([A-Za-z0-9_]+)\/status\//i)?.[1]
+    const fallbackAuthor = handleFromUrl ? `@${handleFromUrl}` : 'X'
+    const timeElGlobal = document.querySelector('article[data-testid="tweet"] time, time[datetime]')
+    const globalDate = (timeElGlobal?.getAttribute('datetime') || '').slice(0, 10)
+
+    // 4a. Check for Long-form X Article (Notes / twitterArticleReadView / longformRichTextComponent)
+    const articleRoot = document.querySelector('[data-testid="twitterArticleReadView"], [data-testid="twitterArticleRichTextView"], [data-testid="longformRichTextComponent"]')
+    if (articleRoot) {
+      const articleTitle = cleanText(
+        document.querySelector('[data-testid="twitter-article-title"]')?.textContent ||
+        articleRoot.querySelector('h1')?.textContent ||
+        document.title.replace(/\s*\/\s*X$/, '')
+      )
+      const blocks = []
+      let idx = 1
+      const nodes = articleRoot.querySelectorAll('h1, h2, h3, blockquote, pre, li, [data-block="true"], .public-DraftStyleDefault-block, p')
+      const seen = new Set()
+      for (const el of nodes) {
+        // Avoid duplicating parent + child block wrappers
+        if (el.querySelector('[data-block="true"], .public-DraftStyleDefault-block')) continue
+        const text = cleanText(el.textContent)
+        if (!text || text.length < 4 || seen.has(text)) continue
+        seen.add(text)
+        const tag = el.tagName.toLowerCase()
+        blocks.push({
+          id: `P${String(idx++).padStart(3, '0')}`,
+          type: tag.startsWith('h') ? 'heading' : tag === 'blockquote' ? 'quote' : tag === 'pre' ? 'code' : 'paragraph',
+          text
+        })
+      }
+      if (blocks.length >= 2) {
+        return {
+          schemaVersion: 1,
+          kind: 'article',
+          platform: 'x',
+          url,
+          externalId,
+          metadata: {
+            title: articleTitle || document.title.replace(/\s*\/\s*X$/, ''),
+            author: fallbackAuthor,
+            siteName: 'X Article',
+            publishedAt: globalDate
+          },
+          blocks,
+          coverage: { body: 'complete', warnings: [] }
+        }
+      }
+    }
+
+    // 4b. Standard X Thread / Tweet
     const tweets = [...document.querySelectorAll('article[data-testid="tweet"]')]
     const posts = []
     let mainAuthor = ''
-    let publishedAt = ''
+    let publishedAt = globalDate
 
     tweets.slice(0, 40).forEach((art, idx) => {
       const text = cleanText(art.querySelector('[data-testid="tweetText"]')?.textContent || '')
       if (!text) return
       const handleLink = [...art.querySelectorAll('a[href^="/"]')].find(a => /^\/[A-Za-z0-9_]+$/.test(a.getAttribute('href') || ''))
-      const author = handleLink ? `@${handleLink.getAttribute('href').slice(1)}` : 'unknown'
+      const author = handleLink ? `@${handleLink.getAttribute('href').slice(1)}` : fallbackAuthor
       const timeEl = art.querySelector('time')
       const ts = timeEl?.getAttribute('datetime') || ''
       const permalink = timeEl?.closest('a')?.href || url
       if (idx === 0) {
         mainAuthor = author
-        publishedAt = ts.slice(0, 10)
+        publishedAt = ts.slice(0, 10) || publishedAt
       }
       const role = idx === 0 ? 'main' : (author === mainAuthor ? 'thread' : 'reply')
       posts.push({ id: `TW${idx + 1}`, role, author, text, publishedAt: ts.slice(0, 10), permalink })
@@ -495,9 +547,10 @@
       kind: 'thread',
       platform: 'x',
       url,
+      externalId,
       metadata: {
-        title: posts[0]?.text?.slice(0, 72) || document.title,
-        author: mainAuthor || 'X',
+        title: posts[0]?.text?.slice(0, 72) || document.title.replace(/\s*\/\s*X$/, ''),
+        author: mainAuthor || fallbackAuthor,
         publishedAt
       },
       posts,
