@@ -89,6 +89,28 @@
     return `${query}&w_rid=${wRid}`
   }
 
+  function sortBilibiliUrls (urls) {
+    const uniq = [...new Set((urls || []).filter(u => typeof u === 'string' && /^https?:\/\//.test(u)))]
+    const score = (u) => {
+      const h = u.toLowerCase()
+      if (h.includes('mcdn.bilivideo') || h.includes('szbdyd.com') || h.includes('pcdn')) return 2
+      if (h.includes('upos-') || h.includes('akamaized.net') || h.includes('bilivideo.com')) return 0
+      return 1
+    }
+    return uniq.sort((a, b) => score(a) - score(b))
+  }
+
+  function collectStreamUrls (streamObj) {
+    if (!streamObj) return []
+    const list = [
+      streamObj.baseUrl,
+      streamObj.base_url,
+      ...(Array.isArray(streamObj.backupUrl) ? streamObj.backupUrl : []),
+      ...(Array.isArray(streamObj.backup_url) ? streamObj.backup_url : [])
+    ]
+    return sortBilibiliUrls(list)
+  }
+
   // ── 1. Bilibili Video Adapter (logged-in WBI-signed metadata + CC/AI subtitles!) ───
   async function captureBilibili () {
     const bvMatch = url.match(/(BV[0-9A-Za-z]+)/)
@@ -158,6 +180,7 @@
           || subList.find(s => /zh/i.test(s.lan))
           || subList[0]
 
+        let pendingSubtitleUrl = ''
         if (chosen?.subtitle_url) {
           subtitleOrigin = /ai/i.test(chosen.lan || '') ? 'automatic' : 'manual'
           const subUrl = chosen.subtitle_url.startsWith('//') ? `https:${chosen.subtitle_url}` : chosen.subtitle_url
@@ -172,41 +195,44 @@
             })).filter(s => s.text)
           } catch {
             // Hand off subtitle URL to background service worker (which has host_permissions for *.hdslb.com)
-            return {
-              schemaVersion: 1,
-              kind: 'video',
-              platform: 'bilibili',
-              url,
-              externalId: bvid || undefined,
-              _pendingSubtitleUrl: subUrl,
-              _subtitleOrigin: subtitleOrigin,
-              metadata: { title, author, publishedAt, description, durationMs, tags },
-              video: { part: { index: pParam, cid: cid || undefined } },
-              coverage: { transcript: 'missing', warnings }
-            }
+            pendingSubtitleUrl = subUrl
           }
         }
 
-        // If truly no CC/AI subtitle track exists, grab ephemeral low-bitrate DASH audio stream URL for server audio transcription!
-        let audioStreamUrl = ''
-        if (segments.length === 0 && mixinKey) {
+        // Grab ephemeral DASH streams:
+        // - audioStreamUrls (lowest bitrate) when subtitles are absent (for cloud audio transcription)
+        // - videoStreamUrls (compact <=720p H.264) for FFmpeg high-signal keyframe extraction!
+        let audioStreamUrls = []
+        let videoStreamUrls = []
+        if (mixinKey) {
           try {
             const pqs = signWbiParams({ bvid, cid, fnval: 16, qn: 64 }, mixinKey)
             const playResp = await fetch(`https://api.bilibili.com/x/player/wbi/playurl?${pqs}`, { credentials: 'include' })
             const playJson = await playResp.json()
-            const audios = playJson?.data?.dash?.audio || []
-            if (audios.length > 0) {
-              // Pick smallest bandwidth audio stream (~64kbps) for fast download & Gemini audio transcription
-              const sorted = [...audios].sort((a, b) => (a.bandwidth || 0) - (b.bandwidth || 0))
-              audioStreamUrl = sorted[0]?.baseUrl || sorted[0]?.base_url || ''
+            const dash = playJson?.data?.dash
+            const audios = dash?.audio || []
+            if (segments.length === 0 && !pendingSubtitleUrl && audios.length > 0) {
+              const sortedAudio = [...audios].sort((a, b) => (a.bandwidth || 0) - (b.bandwidth || 0))
+              audioStreamUrls = collectStreamUrls(sortedAudio[0])
+            }
+            const videos = (dash?.video || []).filter(v => (v.height || 0) <= 720)
+            const avcVideos = videos.filter(v => Number(v.codecid) === 7)
+            const pool = avcVideos.length > 0 ? avcVideos : videos
+            if (pool.length > 0) {
+              // Prefer ~480p-720p (id 32 or 64) for sharp readable text/slides while keeping temp download compact
+              const sortedVideo = [...pool].sort((a, b) => {
+                const rank = (v) => v.height === 720 ? 0 : v.height === 480 ? 1 : v.height === 360 ? 2 : 3
+                return rank(a) - rank(b) || (a.bandwidth || 0) - (b.bandwidth || 0)
+              })
+              videoStreamUrls = collectStreamUrls(sortedVideo[0])
             }
           } catch {}
         }
 
-        if (segments.length === 0 && !audioStreamUrl) {
-          warnings.push(`B站字幕接口返回 0 条字幕（code=${playerCode}，且未获取到音频流）`)
-        } else if (segments.length === 0 && audioStreamUrl) {
-          warnings.push('原视频暂无 B站 CC/AI 字幕，已捕获低码率音频流交由云端多模态音频转写')
+        if (segments.length === 0 && !pendingSubtitleUrl && audioStreamUrls.length === 0) {
+          warnings.push(`B站字幕接口返回 0 条字幕（code=${playerCode}），将由服务端回退获取音频流`)
+        } else if (segments.length === 0 && !pendingSubtitleUrl && audioStreamUrls.length > 0) {
+          warnings.push('原视频暂无 B站 CC/AI 字幕，已交由服务端多模态音频转写')
         }
 
         return {
@@ -215,10 +241,13 @@
           platform: 'bilibili',
           url,
           externalId: bvid || undefined,
+          ...(pendingSubtitleUrl ? { _pendingSubtitleUrl: pendingSubtitleUrl, _subtitleOrigin: subtitleOrigin } : {}),
           metadata: { title, author, publishedAt, description, durationMs, tags },
           video: {
             part: { index: pParam, cid: cid || undefined },
-            audioStreamUrl: audioStreamUrl || undefined,
+            audioStreamUrl: audioStreamUrls[0] || undefined,
+            audioStreamUrls: audioStreamUrls.length ? audioStreamUrls : undefined,
+            videoStreamUrls: videoStreamUrls.length ? videoStreamUrls : undefined,
             transcript: segments.length ? { language: 'zh', origin: subtitleOrigin, segments } : undefined
           },
           coverage: {

@@ -186,20 +186,36 @@ function parseSubtitleFile (filePath) {
 }
 
 // ── High-Signal FFmpeg Scene + Semantic Anchor Keyframe Extractor (WebP) ────
-const ANCHOR_PATTERN = /(看这张图|如图|对比表|如下表|参数|架构图|流程图|代码|终端|基准|benchmark|architecture|diagram|table|chart|code|slide)/i
+const ANCHOR_PATTERN = /(看这张图|如图|对比表|如下表|参数|架构图|流程图|代码|终端|基准|表格|数据|跑分|演示|界面|配置|价格|benchmark|architecture|diagram|table|chart|code|slide)/i
 
-export async function extractHighSignalKeyframes (videoPath, outAssetDir, { transcriptSegments = [], maxFrames = 16 } = {}) {
+async function probeDurationSec (videoPath) {
+  try {
+    const { stdout } = await execFileAsync('ffprobe', [
+      '-v', 'error',
+      '-show_entries', 'format=duration',
+      '-of', 'default=noprint_wrappers=1:nokey=1',
+      videoPath
+    ], { timeout: 15000 })
+    const sec = Number(stdout.trim())
+    return Number.isFinite(sec) && sec > 0 ? sec : 0
+  } catch {
+    return 0
+  }
+}
+
+export async function extractHighSignalKeyframes (videoPath, outAssetDir, { transcriptSegments = [], durationMs = 0, maxFrames = 12 } = {}) {
   if (!videoPath || !fs.existsSync(videoPath)) return []
   const hasFfmpeg = await hasBinary('ffmpeg')
   if (!hasFfmpeg) return []
 
   fs.mkdirSync(outAssetDir, { recursive: true })
-  const candidateTimestamps = new Set()
+  const anchorTimestamps = new Set()
+  const sceneTimestamps = new Set()
 
-  // 1. Subtitle semantic anchors (pick +2s after visual cue for settled PPT/code)
+  // 1. Subtitle semantic anchors (pick +2s after visual cue for settled PPT/code/chart)
   for (const seg of transcriptSegments) {
     if (ANCHOR_PATTERN.test(seg.text || '')) {
-      candidateTimestamps.add(Math.round((seg.startMs || 0) / 1000) + 2)
+      anchorTimestamps.add(Math.round((seg.startMs || 0) / 1000) + 2)
     }
   }
 
@@ -207,27 +223,48 @@ export async function extractHighSignalKeyframes (videoPath, outAssetDir, { tran
   try {
     const { stderr } = await execFileAsync('ffmpeg', [
       '-i', videoPath,
-      '-vf', 'fps=1,scale=480:-1,select=gt(scene\\,0.28),showinfo',
+      '-vf', 'fps=1,scale=480:-1,select=gt(scene\\,0.24),showinfo',
       '-f', 'null', '-'
     ], { maxBuffer: 16 * 1024 * 1024, timeout: 120000 })
     for (const m of stderr.matchAll(/pts_time:(\d+(?:\.\d+)?)/g)) {
-      candidateTimestamps.add(Math.round(Number(m[1])))
+      sceneTimestamps.add(Math.round(Number(m[1])))
     }
   } catch {
     // Scene scan fallback if stream has quirks
   }
 
-  // Sort and enforce >=12s spacing to suppress redundant frames
-  const sortedTs = [...candidateTimestamps].filter(t => t >= 2).sort((a, b) => a - b)
+  // 3. Determine video duration and distribute picks evenly across the FULL timeline
+  const probedSec = durationMs > 0 ? durationMs / 1000 : await probeDurationSec(videoPath)
+  const allRaw = [...anchorTimestamps, ...sceneTimestamps].filter(t => t >= 3)
+  const totalDur = Math.max(probedSec, allRaw.length ? Math.max(...allRaw) + 5 : 0)
+
+  // Bucket the full video into `maxFrames` temporal windows so frames cover intro, middle, and end
   const picked = []
-  for (const t of sortedTs) {
-    if (picked.length === 0 || t - picked[picked.length - 1] >= 12) {
-      picked.push(t)
+  if (totalDur >= 20) {
+    const startPad = Math.min(8, Math.floor(totalDur * 0.03))
+    const endPad = Math.max(startPad + 10, Math.floor(totalDur * 0.96))
+    const span = Math.max(10, endPad - startPad)
+    const bucketSize = span / maxFrames
+    for (let i = 0; i < maxFrames; i++) {
+      const lo = startPad + i * bucketSize
+      const hi = startPad + (i + 1) * bucketSize
+      const mid = Math.round((lo + hi) / 2)
+      const anchorsInBucket = [...anchorTimestamps].filter(t => t >= lo && t < hi).sort((a, b) => Math.abs(a - mid) - Math.abs(b - mid))
+      const scenesInBucket = [...sceneTimestamps].filter(t => t >= lo && t < hi).sort((a, b) => Math.abs(a - mid) - Math.abs(b - mid))
+      const chosen = anchorsInBucket[0] ?? scenesInBucket[0] ?? mid
+      if (picked.length === 0 || Math.abs(chosen - picked[picked.length - 1]) >= 8) {
+        picked.push(Math.round(chosen))
+      }
     }
-    if (picked.length >= maxFrames) break
+  } else {
+    const sorted = [...new Set(allRaw)].sort((a, b) => a - b)
+    for (const t of sorted) {
+      if (picked.length === 0 || t - picked[picked.length - 1] >= 10) picked.push(t)
+      if (picked.length >= maxFrames) break
+    }
   }
 
-  // Extract crisp 1600p-max WebP frames directly at exact PTS
+  // 4. Extract crisp 1600p-max WebP frames directly at exact PTS
   const frames = []
   let idx = 1
   for (const sec of picked) {
@@ -243,7 +280,7 @@ export async function extractHighSignalKeyframes (videoPath, outAssetDir, { tran
         '-quality', '82',
         '-y', outFile
       ], { timeout: 20000 })
-      if (fs.existsSync(outFile)) {
+      if (fs.existsSync(outFile) && fs.statSync(outFile).size > 512) {
         frames.push({
           id: fid,
           t: sec,
@@ -268,27 +305,201 @@ export function cleanupJobCache (jobCacheDir) {
   }
 }
 
+// ── Bilibili Public View & Server-IP DASH Stream Resolver ──────────────────
+const BILIBILI_UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36'
+
+export function sortBilibiliStreamUrls (urls) {
+  const uniq = [...new Set((urls || []).filter(u => typeof u === 'string' && /^https?:\/\//.test(u)))]
+  const rank = (u) => {
+    const h = u.toLowerCase()
+    if (h.includes('mcdn.bilivideo') || h.includes('szbdyd.com') || h.includes('pcdn')) return 2
+    if (h.includes('upos-') || h.includes('akamaized.net') || h.includes('bilivideo.com')) return 0
+    return 1
+  }
+  return uniq.sort((a, b) => rank(a) - rank(b))
+}
+
+function extractStreamUrls (streamObj) {
+  if (!streamObj) return []
+  return sortBilibiliStreamUrls([
+    streamObj.baseUrl,
+    streamObj.base_url,
+    ...(Array.isArray(streamObj.backupUrl) ? streamObj.backupUrl : []),
+    ...(Array.isArray(streamObj.backup_url) ? streamObj.backup_url : [])
+  ])
+}
+
+export async function fetchBilibiliPublicView (bvid, partIndex = 1) {
+  if (!bvid) return null
+  const resp = await fetch(`https://api.bilibili.com/x/web-interface/view?bvid=${encodeURIComponent(bvid)}`, {
+    signal: AbortSignal.timeout(15000)
+  })
+  if (!resp.ok) return null
+  const json = await resp.json()
+  const d = json?.data
+  if (!d) return null
+  const pageObj = (d.pages || [])[Math.max(0, (Number(partIndex) || 1) - 1)] || (d.pages || [])[0]
+  return {
+    bvid: d.bvid || bvid,
+    cid: String(pageObj?.cid || d.cid || ''),
+    title: d.title || '',
+    author: d.owner?.name || '',
+    description: d.desc || '',
+    publishedAt: d.pubdate ? new Date(d.pubdate * 1000).toISOString().slice(0, 10) : '',
+    durationMs: Number(pageObj?.duration || d.duration || 0) * 1000
+  }
+}
+
+export async function fetchBilibiliDashStreams (bvid, cid) {
+  if (!bvid || !cid) return { audioUrls: [], videoUrls: [] }
+  const resp = await fetch(
+    `https://api.bilibili.com/x/player/playurl?bvid=${encodeURIComponent(bvid)}&cid=${encodeURIComponent(cid)}&fnval=16&qn=64`,
+    {
+      headers: { Referer: 'https://www.bilibili.com/' },
+      signal: AbortSignal.timeout(15000)
+    }
+  )
+  if (!resp.ok) return { audioUrls: [], videoUrls: [] }
+  const json = await resp.json()
+  const dash = json?.data?.dash
+  if (!dash) return { audioUrls: [], videoUrls: [] }
+
+  const audios = [...(dash.audio || [])].sort((a, b) => (a.bandwidth || 0) - (b.bandwidth || 0))
+  const audioUrls = audios.length ? extractStreamUrls(audios[0]) : []
+
+  const videos = (dash.video || []).filter(v => (v.height || 0) <= 720)
+  const avcVideos = videos.filter(v => Number(v.codecid) === 7)
+  const pool = avcVideos.length ? avcVideos : videos
+  const sortedVideos = [...pool].sort((a, b) => {
+    const rank = (v) => v.height === 480 ? 0 : v.height === 720 ? 1 : v.height === 360 ? 2 : 3
+    return rank(a) - rank(b) || (a.bandwidth || 0) - (b.bandwidth || 0)
+  })
+  const videoUrls = sortedVideos.length ? extractStreamUrls(sortedVideos[0]) : []
+
+  return { audioUrls, videoUrls }
+}
+
+async function fetchStreamToFile (urls, destPath, { referer = 'https://www.bilibili.com/', maxBytes = 120 * 1024 * 1024, timeoutMs = 120000 } = {}) {
+  const candidates = sortBilibiliStreamUrls(Array.isArray(urls) ? urls : [urls])
+  const errors = []
+  const CHUNK_SIZE = 2 * 1024 * 1024 // 2 MB bounded DASH range (required by Bilibili Akamai/COS CDNs!)
+
+  for (const streamUrl of candidates) {
+    let parsed
+    try {
+      parsed = new URL(streamUrl)
+      if (!['http:', 'https:'].includes(parsed.protocol)) continue
+    } catch { continue }
+
+    try {
+      const deadline = Date.now() + timeoutMs
+      const headersBase = {
+        Referer: referer,
+        Origin: 'https://www.bilibili.com',
+        'User-Agent': BILIBILI_UA
+      }
+
+      // First bounded Range request (also reveals exact total length via Content-Range)
+      const firstResp = await fetch(streamUrl, {
+        headers: { ...headersBase, Range: `bytes=0-${CHUNK_SIZE - 1}` },
+        signal: AbortSignal.timeout(Math.max(5000, deadline - Date.now()))
+      })
+      if (!firstResp.ok && firstResp.status !== 206) {
+        errors.push(`${parsed.hostname}: HTTP ${firstResp.status}`)
+        continue
+      }
+
+      let totalSize = 0
+      const cr = firstResp.headers.get('content-range') || ''
+      const crMatch = cr.match(/bytes\s+\d+-\d+\/(\d+)/i)
+      if (crMatch) totalSize = Number(crMatch[1])
+      else totalSize = Number(firstResp.headers.get('content-length') || 0)
+
+      if (totalSize > maxBytes) {
+        firstResp.body?.cancel()
+        errors.push(`${parsed.hostname}: stream too large (${(totalSize / 1024 / 1024).toFixed(1)} MB > ${(maxBytes / 1024 / 1024).toFixed(0)} MB)`)
+        continue
+      }
+
+      const fd = fs.openSync(destPath, 'w')
+      let written = 0
+      try {
+        const firstBuf = Buffer.from(await firstResp.arrayBuffer())
+        if (firstBuf.length > 0) {
+          fs.writeSync(fd, firstBuf)
+          written += firstBuf.length
+        }
+
+        // If server returned 206 Partial Content and more bytes remain, fetch subsequent 2MB ranges
+        if (firstResp.status === 206 && totalSize > written) {
+          while (written < totalSize) {
+            const remainingMs = deadline - Date.now()
+            if (remainingMs <= 0) throw new Error('Download timeout')
+            const end = Math.min(totalSize - 1, written + CHUNK_SIZE - 1)
+            const chunkResp = await fetch(streamUrl, {
+              headers: { ...headersBase, Range: `bytes=${written}-${end}` },
+              signal: AbortSignal.timeout(Math.max(5000, remainingMs))
+            })
+            if (chunkResp.status !== 206 && !chunkResp.ok) {
+              throw new Error(`Chunk HTTP ${chunkResp.status} at offset ${written}`)
+            }
+            const buf = Buffer.from(await chunkResp.arrayBuffer())
+            if (buf.length === 0) break
+            fs.writeSync(fd, buf)
+            written += buf.length
+            if (written > maxBytes) throw new Error(`Stream exceeded ${(maxBytes / 1024 / 1024).toFixed(0)} MB cap`)
+          }
+        }
+      } finally {
+        fs.closeSync(fd)
+      }
+
+      if (written < 1024) {
+        try { fs.unlinkSync(destPath) } catch {}
+        errors.push(`${parsed.hostname}: empty body (${written}B)`)
+        continue
+      }
+      return { filePath: destPath, bytes: written, host: parsed.hostname }
+    } catch (err) {
+      try { fs.unlinkSync(destPath) } catch {}
+      errors.push(`${parsed.hostname}: ${String(err.message || err).slice(0, 80)}`)
+    }
+  }
+  throw new Error(errors.length ? errors.join(' | ') : 'No valid stream URLs')
+}
+
 // ── Download Ephemeral Audio Stream & Transcode to Compact 32kbps Mono MP3 ──
-export async function downloadAndCompressAudio (audioUrl, jobCacheDir, { referer = 'https://www.bilibili.com/' } = {}) {
-  const parsed = new URL(audioUrl)
-  if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('Invalid audio stream URL')
+export async function downloadAndCompressAudio (audioUrlsOrUrl, jobCacheDir, { referer = 'https://www.bilibili.com/', bvid = '', cid = '' } = {}) {
   fs.mkdirSync(jobCacheDir, { recursive: true })
   const rawFile = path.join(jobCacheDir, 'raw_audio.m4s')
   const mp3File = path.join(jobCacheDir, 'audio_32k.mp3')
 
-  const resp = await fetch(audioUrl, {
-    headers: {
-      Referer: referer,
-      'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36'
-    },
-    signal: AbortSignal.timeout(90000)
-  })
-  if (!resp.ok) throw new Error(`Audio stream HTTP ${resp.status}`)
-  const buf = Buffer.from(await resp.arrayBuffer())
-  fs.writeFileSync(rawFile, buf)
+  const initialUrls = Array.isArray(audioUrlsOrUrl) ? audioUrlsOrUrl : (audioUrlsOrUrl ? [audioUrlsOrUrl] : [])
+  let downloaded = null
+  let firstErr = null
+
+  if (initialUrls.length > 0) {
+    try {
+      downloaded = await fetchStreamToFile(initialUrls, rawFile, { referer, maxBytes: 80 * 1024 * 1024, timeoutMs: 90000 })
+    } catch (err) {
+      firstErr = err
+    }
+  }
+
+  // Cross-IP / PCDN fallback: re-request Bilibili playurl directly from the server's own IP!
+  if (!downloaded && bvid && cid) {
+    const fresh = await fetchBilibiliDashStreams(bvid, cid)
+    if (fresh.audioUrls.length > 0) {
+      downloaded = await fetchStreamToFile(fresh.audioUrls, rawFile, { referer, maxBytes: 80 * 1024 * 1024, timeoutMs: 90000 })
+    }
+  }
+
+  if (!downloaded) {
+    throw firstErr || new Error('无法获取 B站音频流')
+  }
 
   const ok = await hasBinary('ffmpeg')
-  if (!ok) return { filePath: rawFile, format: 'mp4', bytes: buf.length }
+  if (!ok) return { filePath: rawFile, format: 'mp4', bytes: downloaded.bytes }
 
   await execFileAsync('ffmpeg', [
     '-i', rawFile,
@@ -300,4 +511,27 @@ export async function downloadAndCompressAudio (audioUrl, jobCacheDir, { referer
 
   try { fs.unlinkSync(rawFile) } catch {}
   return { filePath: mp3File, format: 'mp3', bytes: fs.statSync(mp3File).size }
+}
+
+// ── Download Ephemeral Compact Video Stream for FFmpeg Keyframe Extraction ──
+export async function downloadVideoForKeyframes (videoUrlsOrUrl, jobCacheDir, { referer = 'https://www.bilibili.com/', bvid = '', cid = '', maxBytes = 120 * 1024 * 1024 } = {}) {
+  fs.mkdirSync(jobCacheDir, { recursive: true })
+  const tempVideo = path.join(jobCacheDir, 'temp_video.m4s')
+  const initialUrls = Array.isArray(videoUrlsOrUrl) ? videoUrlsOrUrl : (videoUrlsOrUrl ? [videoUrlsOrUrl] : [])
+
+  if (initialUrls.length > 0) {
+    try {
+      return await fetchStreamToFile(initialUrls, tempVideo, { referer, maxBytes, timeoutMs: 120000 })
+    } catch {
+      // Fall through to server-IP playurl
+    }
+  }
+
+  if (bvid && cid) {
+    const fresh = await fetchBilibiliDashStreams(bvid, cid)
+    if (fresh.videoUrls.length > 0) {
+      return await fetchStreamToFile(fresh.videoUrls, tempVideo, { referer, maxBytes, timeoutMs: 120000 })
+    }
+  }
+  return null
 }

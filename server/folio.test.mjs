@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { deriveSourceId, normalizeCapturePayload, renderCardToMarkdown } from './contracts.mjs'
+import { sortBilibiliStreamUrls } from './media.mjs'
 import { checkEvidenceReadiness, summarizeEvidenceBundle } from './summarizer.mjs'
 import { createFolioServer } from './index.mjs'
 
@@ -141,4 +142,17 @@ test('live 1M summarizer smoke test: Reddit discussion card with code-calculated
   const md = renderCardToMarkdown(res.card)
   assert.ok(md.includes('kind: "discussion"'))
   assert.ok(md.includes('最强反方'))
+})
+
+test('sortBilibiliStreamUrls prioritizes standard upos/akamai mirrors ahead of PCDN mcdn hosts', () => {
+  const sorted = sortBilibiliStreamUrls([
+    'https://xy123.mcdn.bilivideo.cn:4483/upgcxcode/a.m4s',
+    'https://cn-gd-pcdn.szbdyd.com/upgcxcode/a.m4s',
+    'https://upos-sz-mirrorcosov.bilivideo.com/upgcxcode/a.m4s',
+    'https://upos-hz-mirrorakam.akamaized.net/upgcxcode/a.m4s'
+  ])
+  assert.ok(sorted[0].includes('upos-'))
+  assert.ok(sorted[1].includes('upos-'))
+  assert.ok(sorted[2].includes('mcdn') || sorted[2].includes('szbdyd'))
+  assert.ok(sorted[3].includes('mcdn') || sorted[3].includes('szbdyd'))
 })

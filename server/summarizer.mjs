@@ -265,8 +265,17 @@ async function summarizeVideo (cfg, bundle, quality, warnings) {
     }
   }
   const frameIndex = new Map(frames.map(f => [f.id, f]))
-  const validFrames = (parsed.frames || [])
-    .filter(f => frameIndex.has(f.id))
+  const parsedFramesById = new Map((parsed.frames || []).filter(f => frameIndex.has(f.id)).map(f => [f.id, f]))
+  // Ensure any frame referenced inside sections is also registered in validFrames
+  for (const s of parsed.sections || []) {
+    for (const fid of s.frames || []) {
+      if (frameIndex.has(fid) && !parsedFramesById.has(fid)) {
+        parsedFramesById.set(fid, { id: fid, caption: `${String(s.heading || '关键画面').slice(0, 32)} 画面` })
+      }
+    }
+  }
+  const validFrames = [...parsedFramesById.values()]
+    .sort((a, b) => frameIndex.get(a.id).t - frameIndex.get(b.id).t)
     .map(f => ({
       id: f.id,
       t: frameIndex.get(f.id).t,

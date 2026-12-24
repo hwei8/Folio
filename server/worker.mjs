@@ -8,7 +8,15 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { renderCardToMarkdown } from './contracts.mjs'
-import { cleanupJobCache, downloadAndCompressAudio, extractHighSignalKeyframes, fetchVideoViaYtDlp, fetchWebArticleFallback } from './media.mjs'
+import {
+  cleanupJobCache,
+  downloadAndCompressAudio,
+  downloadVideoForKeyframes,
+  extractHighSignalKeyframes,
+  fetchBilibiliPublicView,
+  fetchVideoViaYtDlp,
+  fetchWebArticleFallback
+} from './media.mjs'
 import { summarizeEvidenceBundle, transcribeAudioFile } from './summarizer.mjs'
 
 const execFileAsync = promisify(execFile)
@@ -86,46 +94,110 @@ export class FolioWorker extends EventEmitter {
         coverage: payload.coverage || {}
       }
 
-      // ── Step 1: Fill missing fields cleanly (Chrome Extension first, audio transcription / yt-dlp fallback second)
+      // ── Step 1: Fill missing fields cleanly (Chrome Extension first, Bilibili Server-IP DASH / yt-dlp fallback second)
+      const candidateFramesDir = path.join(jobCacheDir, 'candidate_frames')
+      const extractFramesEnabled = process.env.FOLIO_EXTRACT_KEYFRAMES !== '0'
+
       if (bundle.kind === 'video') {
         let hasSubs = bundle.transcriptSegments.length > 0
-        const audioStreamUrl = payload.video?.audioStreamUrl || ''
+        const bvid = bundle.platform === 'bilibili'
+          ? (payload.externalId || (bundle.canonicalUrl.match(/(BV[0-9A-Za-z]+)/)?.[1] || ''))
+          : ''
+        let cid = String(payload.video?.part?.cid || '')
+        const pIndex = Number(payload.video?.part?.index || 1)
 
-        if (!hasSubs && audioStreamUrl) {
-          this._update(job.id, { captureStatus: 'extracting', progress: 32, stageMessage: '无平台字幕，正在下载低码率音频并多模态转写…', warnings })
+        // If Bilibili metadata or cid is missing (e.g. pasted via Web Cmd+K), fetch public view info directly
+        if (bundle.platform === 'bilibili' && bvid && (!cid || !bundle.metadata.title)) {
           try {
-            const audio = await downloadAndCompressAudio(audioStreamUrl, jobCacheDir, { referer: bundle.canonicalUrl })
-            this._update(job.id, { captureStatus: 'extracting', progress: 48, stageMessage: `音频压缩完成（${(audio.bytes / 1024 / 1024).toFixed(1)} MB），云端转写中…` })
+            const view = await fetchBilibiliPublicView(bvid, pIndex)
+            if (view) {
+              if (!cid && view.cid) cid = view.cid
+              if (!bundle.metadata.title && view.title) bundle.metadata.title = view.title
+              if (!bundle.metadata.author && view.author) bundle.metadata.author = view.author
+              if (!bundle.metadata.publishedAt && view.publishedAt) bundle.metadata.publishedAt = view.publishedAt
+              if (!bundle.metadata.description && view.description) bundle.metadata.description = view.description
+              if (!bundle.metadata.durationMs && view.durationMs) bundle.metadata.durationMs = view.durationMs
+            }
+          } catch {}
+        }
+
+        const audioStreamUrls = [
+          ...(Array.isArray(payload.video?.audioStreamUrls) ? payload.video.audioStreamUrls : []),
+          ...(payload.video?.audioStreamUrl ? [payload.video.audioStreamUrl] : [])
+        ]
+        const videoStreamUrls = Array.isArray(payload.video?.videoStreamUrls) ? payload.video.videoStreamUrls : []
+
+        // 1a. Audio transcription when no platform subtitles exist (Bilibili: extension URLs -> server-IP playurl fallback)
+        if (!hasSubs && (audioStreamUrls.length > 0 || (bundle.platform === 'bilibili' && bvid && cid))) {
+          this._update(job.id, { captureStatus: 'extracting', progress: 26, stageMessage: '无平台字幕，正在获取低码率音频并多模态转写…', warnings })
+          try {
+            const audio = await downloadAndCompressAudio(audioStreamUrls, jobCacheDir, {
+              referer: bundle.canonicalUrl,
+              bvid,
+              cid
+            })
+            this._update(job.id, { captureStatus: 'extracting', progress: 40, stageMessage: `音频压缩完成（${(audio.bytes / 1024 / 1024).toFixed(1)} MB），云端转写中…` })
             const segs = await transcribeAudioFile(audio.filePath, { format: audio.format, title: bundle.metadata.title })
             if (segs.length > 0) {
               bundle.transcriptSegments = segs
               hasSubs = true
             }
           } catch (audioErr) {
-            warnings.push(`音频流转写失败：${String(audioErr.message || audioErr).slice(0, 120)}`)
+            warnings.push(`音频流转写失败：${String(audioErr.message || audioErr).slice(0, 140)}`)
           }
         }
 
-        if (!hasSubs || !bundle.metadata.title) {
-          this._update(job.id, { captureStatus: 'extracting', progress: 30, stageMessage: hasSubs ? '补齐视频元数据…' : '浏览器未获字幕，尝试 yt-dlp 兜底…' })
-          const fb = await fetchVideoViaYtDlp(bundle.canonicalUrl, jobCacheDir, {
-            needSubtitles: !hasSubs,
-            needVideo: Boolean(process.env.FOLIO_EXTRACT_KEYFRAMES === '1')
-          })
-          if (!fb.available) {
-            if (fb.warning) warnings.push(fb.warning)
-          } else {
-            if (!bundle.metadata.title && fb.metadata.title) bundle.metadata.title = fb.metadata.title
-            if (!bundle.metadata.author && fb.metadata.author) bundle.metadata.author = fb.metadata.author
-            if (!bundle.metadata.publishedAt && fb.metadata.publishedAt) bundle.metadata.publishedAt = fb.metadata.publishedAt
-            if (!bundle.metadata.durationMs && fb.metadata.durationMs) bundle.metadata.durationMs = fb.metadata.durationMs
-            if (!hasSubs && fb.transcriptSegments.length > 0) bundle.transcriptSegments = fb.transcriptSegments
-            if (fb.videoPath) {
-              this._update(job.id, { captureStatus: 'extracting', progress: 45, stageMessage: 'FFmpeg 场景与语义锚点抽帧中…' })
-              const assetDir = path.join(this.wikiDir, 'assets', bundle.sourceId)
-              bundle.frames = await extractHighSignalKeyframes(fb.videoPath, assetDir, {
-                transcriptSegments: bundle.transcriptSegments
+        // 1b. High-signal FFmpeg keyframe extraction (enabled by default for Bilibili DASH streams!)
+        if (extractFramesEnabled && bundle.platform === 'bilibili' && (videoStreamUrls.length > 0 || (bvid && cid))) {
+          this._update(job.id, { captureStatus: 'extracting', progress: 48, stageMessage: '正在拉取轻量视频流并提取场景与语义关键帧…', warnings })
+          try {
+            const dl = await downloadVideoForKeyframes(videoStreamUrls, jobCacheDir, {
+              referer: bundle.canonicalUrl,
+              bvid,
+              cid
+            })
+            if (dl?.filePath) {
+              bundle.frames = await extractHighSignalKeyframes(dl.filePath, candidateFramesDir, {
+                transcriptSegments: bundle.transcriptSegments,
+                durationMs: bundle.metadata.durationMs,
+                maxFrames: 12
               })
+              try { fs.unlinkSync(dl.filePath) } catch {}
+              this._update(job.id, { captureStatus: 'extracting', progress: 55, stageMessage: `已提取 ${bundle.frames.length} 张候选关键帧，准备多模态精炼…`, warnings })
+            }
+          } catch (frameErr) {
+            warnings.push(`视频关键帧提取跳过：${String(frameErr.message || frameErr).slice(0, 120)}`)
+          }
+        }
+
+        // 1c. yt-dlp fallback for YouTube / non-Bilibili videos (or if Bilibili still has no transcript)
+        if ((!hasSubs || !bundle.metadata.title || (extractFramesEnabled && bundle.frames.length === 0 && bundle.platform !== 'bilibili'))) {
+          if (bundle.platform !== 'bilibili' || !hasSubs) {
+            this._update(job.id, { captureStatus: 'extracting', progress: 35, stageMessage: hasSubs ? '尝试 yt-dlp 提取关键帧与元数据…' : '尝试 yt-dlp 兜底抓取字幕…' })
+            const fb = await fetchVideoViaYtDlp(bundle.canonicalUrl, jobCacheDir, {
+              needSubtitles: !hasSubs,
+              needVideo: extractFramesEnabled && bundle.frames.length === 0
+            })
+            if (!fb.available) {
+              if (!hasSubs && fb.warning) warnings.push(fb.warning)
+            } else {
+              if (!bundle.metadata.title && fb.metadata.title) bundle.metadata.title = fb.metadata.title
+              if (!bundle.metadata.author && fb.metadata.author) bundle.metadata.author = fb.metadata.author
+              if (!bundle.metadata.publishedAt && fb.metadata.publishedAt) bundle.metadata.publishedAt = fb.metadata.publishedAt
+              if (!bundle.metadata.durationMs && fb.metadata.durationMs) bundle.metadata.durationMs = fb.metadata.durationMs
+              if (!hasSubs && fb.transcriptSegments.length > 0) {
+                bundle.transcriptSegments = fb.transcriptSegments
+                hasSubs = true
+              }
+              if (fb.videoPath && bundle.frames.length === 0) {
+                this._update(job.id, { captureStatus: 'extracting', progress: 50, stageMessage: 'FFmpeg 场景与语义锚点抽帧中…' })
+                bundle.frames = await extractHighSignalKeyframes(fb.videoPath, candidateFramesDir, {
+                  transcriptSegments: bundle.transcriptSegments,
+                  durationMs: bundle.metadata.durationMs,
+                  maxFrames: 12
+                })
+                try { fs.unlinkSync(fb.videoPath) } catch {}
+              }
             }
           }
         }
@@ -159,9 +231,32 @@ export class FolioWorker extends EventEmitter {
         return
       }
 
-      // ── Step 3: Commit A — Immutable Tier 1 Publish (cards/<id>.json + sources/<id>.md + evidence/<id>.json)
-      this._update(job.id, { captureStatus: 'validating', progress: 80, stageMessage: '校验引用并写入不可变源卡片…' })
+      // ── Step 3: Commit A — Immutable Tier 1 Publish (cards/<id>.json + sources/<id>.md + evidence/<id>.json + selected WebP frames)
+      this._update(job.id, { captureStatus: 'validating', progress: 80, stageMessage: '校验引用并写入不可变源卡片与精选关键帧…' })
       const card = sumRes.card
+
+      // Persist ONLY the high-signal WebP keyframes actually chosen by the multimodal model
+      const keptFrames = []
+      if (Array.isArray(card.frames) && card.frames.length > 0) {
+        const assetDir = path.join(this.wikiDir, 'assets', card.id)
+        fs.mkdirSync(assetDir, { recursive: true })
+        for (const f of card.frames) {
+          const srcWebp = path.join(candidateFramesDir, `${f.id}.webp`)
+          const dstWebp = path.join(assetDir, `${f.id}.webp`)
+          if (fs.existsSync(srcWebp)) {
+            fs.copyFileSync(srcWebp, dstWebp)
+            keptFrames.push(f)
+          }
+        }
+        card.frames = keptFrames
+        const keptIds = new Set(keptFrames.map(f => f.id))
+        if (Array.isArray(card.sections)) {
+          for (const sec of card.sections) {
+            if (Array.isArray(sec.frames)) sec.frames = sec.frames.filter(fid => keptIds.has(fid))
+          }
+        }
+      }
+
       const markdown = renderCardToMarkdown(card)
 
       const cardsDir = path.join(this.wikiDir, 'cards')
@@ -204,11 +299,13 @@ export class FolioWorker extends EventEmitter {
       })
 
       if (!this.skipGit) {
-        await this._gitCommitScoped([
+        const commitPaths = [
           `cards/${card.id}.json`,
           `sources/${card.id}.md`,
           `evidence/${card.id}.json`
-        ], `source(${card.kind}): publish ${card.id}`)
+        ]
+        if (keptFrames.length > 0) commitPaths.push(`assets/${card.id}`)
+        await this._gitCommitScoped(commitPaths, `source(${card.kind}): publish ${card.id}`)
       }
 
       this._update(job.id, {
