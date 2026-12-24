@@ -31,6 +31,7 @@ function parseArgs (argv) {
     sourceDirs: ['/home/he/Project/video-summarizer/output'],
     wikiDir: path.join(ROOT_DIR, 'my-wiki'),
     add: [],
+    ingestCard: [],
     recompile: [],
     recompileAll: false,
     exclude: null, // { id, slug }
@@ -50,6 +51,7 @@ function parseArgs (argv) {
     if (a === '--source-dir') args.sourceDirs = argv[++i].split(',').map(s => path.resolve(s.trim())).filter(Boolean)
     else if (a === '--wiki-dir') args.wikiDir = path.resolve(argv[++i])
     else if (a === '--add') args.add.push(...argv[++i].split(',').map(s => s.trim()).filter(Boolean))
+    else if (a === '--ingest-card') args.ingestCard.push(...argv[++i].split(',').map(s => s.trim()).filter(Boolean))
     else if (a === '--recompile') args.recompile.push(...argv[++i].split(',').map(s => s.trim()).filter(Boolean))
     else if (a === '--recompile-all') args.recompileAll = true
     else if (a === '--route-report') args.routeReport = path.resolve(argv[++i])
@@ -381,19 +383,8 @@ function renderSourceMarkdown (src, topics = []) {
   return lines.join('\n')
 }
 
-function updateSourceCardTopics (cardPath, newTopics) {
-  if (!fs.existsSync(cardPath)) return false
-  const raw = fs.readFileSync(cardPath, 'utf8')
-  const updated = raw
-    .replace(/^topics:.*$/m, `topics: [${newTopics.map(yamlStr).join(', ')}]`)
-    .replace(/^- \*\*归属 Wiki 词条\*\*：.*$/m,
-      newTopics.length
-        ? `- **归属 Wiki 词条**：${newTopics.map(t => `[[${t}]]`).join(' · ')}`
-        : '- **归属 Wiki 词条**：仅存卡片（未归入专题）')
-  if (updated !== raw) {
-    fs.writeFileSync(cardPath, updated, 'utf8')
-    return true
-  }
+// Tier 1 source cards are strictly immutable; topic membership lives solely in wiki-manifest.json.
+function updateSourceCardTopics () {
   return false
 }
 
@@ -445,25 +436,26 @@ async function routeSingleVideo (cfg, src, topics) {
     '4. 严格输出 JSON：{"topic": "<slug 或 none>", "confidence": "high|medium|low", "reason": "一句话说明原因，若命中则说明它会改变词条的哪个具体判断"}。'
   ].join('\n')
 
-  const previewBody = src.plainBody.slice(0, 2600)
+  // Feed full source card (no 2,600-char truncation) so late sections & claims are never missed
+  const fullBody = src.plainBody.slice(0, 24000)
   const user = [
     '【已有固定专题列表】',
     topicDesc,
     '',
-    '【待路由视频卡片】',
+    '【待路由源卡片】',
     `ID: ${src.id}`,
-    `标题: ${src.title}`,
+    `类型: ${src.platform || 'video'} | 标题: ${src.title}`,
     `作者: ${src.author} | 发布日期: ${src.published}`,
     src.tldr ? `TL;DR: ${src.tldr}` : '',
-    '正文节选:',
-    previewBody
+    '完整正文:',
+    fullBody
   ].filter(Boolean).join('\n')
 
   const { parsed } = await callLlmJson(cfg, { system, user, temperature: 0.1, maxTokens: 4096 })
   const validSlugs = new Set(eligible.map(t => t.slug))
   let chosen = validSlugs.has(parsed.topic) ? parsed.topic : 'none'
-  // Only auto-attach on high confidence; medium/low falls back safely to card-only!
-  if (chosen !== 'none' && parsed.confidence === 'low') {
+  // Strictly high-confidence auto-routing only; medium/low safely stays card-only
+  if (chosen !== 'none' && parsed.confidence !== 'high') {
     chosen = 'none'
   }
   return {
@@ -510,7 +502,15 @@ async function checkDeltaAgainstTopic (cfg, topic, currentWikiMd, newSrc) {
     else rejectedItems.push(it)
   }
 
-  const finalVerdict = verifiedItems.length === 0 ? 'duplicate' : (parsed.verdict === 'conflict' ? 'conflict' : 'addition')
+  // Distinguish genuine duplicate from failed quote verification (unverified -> needs_review, never silently swallow!)
+  let finalVerdict
+  if (parsed.verdict === 'duplicate' && rawItems.length === 0) {
+    finalVerdict = 'duplicate'
+  } else if (verifiedItems.length === 0) {
+    finalVerdict = 'unverified'
+  } else {
+    finalVerdict = parsed.verdict === 'conflict' ? 'conflict' : 'addition'
+  }
   return {
     verdict: finalVerdict,
     rawVerdict: parsed.verdict,
@@ -1093,14 +1093,16 @@ async function main () {
     return
   }
 
-  // Mode 3: --add <id1,id2,...> (Incremental ingestion)
-  if (args.add.length > 0) {
-    console.log(`[add] Processing ${args.add.length} video(s) incrementally via ${cfg.provider} (${cfg.model})...`)
-    for (const id of args.add) {
+  // Mode 3: --add / --ingest-card (Incremental ingestion; Commit B runs on candidate list and only persists on Gate pass)
+  const addIds = [...args.add, ...args.ingestCard]
+  const cardOnlyInput = args.ingestCard.length > 0 && args.add.length === 0
+  if (addIds.length > 0) {
+    console.log(`[add] Processing ${addIds.length} source(s) incrementally via ${cfg.provider} (${cfg.model})...`)
+    for (const id of addIds) {
       const cardPath = path.join(args.wikiDir, 'sources', `${id}.md`)
       let createdCard = false
       let src
-      if (!fs.existsSync(cardPath) || args.forceSources) {
+      if ((!fs.existsSync(cardPath) || args.forceSources) && !cardOnlyInput) {
         const rawDir = findVideoDir(id, args.sourceDirs)
         if (!rawDir) {
           console.log(`  ✗ [${id}] 未在 --source-dir 中找到原视频目录`)
@@ -1116,8 +1118,11 @@ async function main () {
           createdCard = true
         }
         src = rawSrc
-      } else {
+      } else if (fs.existsSync(cardPath)) {
         src = loadSourceCardFromDisk(cardPath)
+      } else {
+        console.log(`  ✗ [${id}] 未找到已发布卡片 ${cardPath}`)
+        continue
       }
 
       // Check if already attached to any topic (idempotent!)
@@ -1164,6 +1169,11 @@ async function main () {
 
       console.log(`    [delta] verdict=${delta.verdict} (verified=${delta.verifiedItems.length}, rejected=${delta.rejectedCount}) | ${delta.summary}`)
 
+      if (delta.verdict === 'unverified') {
+        console.log(`    [needs-review] 差异原句核验未通过，保留卡片不动专题，等待人工复核`)
+        continue
+      }
+
       if (delta.verdict === 'duplicate') {
         console.log(`    [keep-prose] 无实质新增，正文一字不改，仅挂为印证来源`)
         attachDuplicateSourceOnly(args.wikiDir, manifest, targetTopic, src, `重复印证（${delta.summary || '未改动正文'}）`, {
@@ -1173,18 +1183,24 @@ async function main () {
         continue
       }
 
-      // Substantial addition/conflict -> attach and recompile from ALL full source cards
+      // Candidate update: only persist sourceIds into manifest AFTER compile & safety gates succeed!
+      const prevSourceIds = [...targetTopic.sourceIds]
       if (!targetTopic.sourceIds.includes(id)) targetTopic.sourceIds.push(id)
       const allSources = loadAllDiskSources(args.wikiDir)
       const allSourcesById = new Map(allSources.map(s => [s.id, s]))
       if (!allSourcesById.has(id)) allSourcesById.set(id, src)
 
-      await compileAndWriteTopic(cfg, args.wikiDir, manifest, targetTopic, allSourcesById, {
+      const result = await compileAndWriteTopic(cfg, args.wikiDir, manifest, targetTopic, allSourcesById, {
         deltaHint: delta,
         forceOverwriteEdited: args.forceOverwriteEdited,
         dryRun: args.dryRun,
         skipGit: args.skipGit
       })
+      if (!result.written && !args.dryRun) {
+        // Roll back candidate membership so retries aren't silently skipped!
+        targetTopic.sourceIds = prevSourceIds
+        saveManifest(args.wikiDir, manifest)
+      }
     }
     return
   }

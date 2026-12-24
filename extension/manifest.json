@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "Folio — Personal Knowledge Capture",
+  "version": "2.0.0",
+  "description": "Capture Bilibili, YouTube, Reddit, X threads, and web articles into your Folio Personal Knowledge Wiki with logged-in metadata & captions.",
+  "permissions": ["activeTab", "scripting", "contextMenus", "storage", "notifications"],
+  "host_permissions": ["http://127.0.0.1/*", "http://localhost/*", "http://192.168.*/*"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "保存到 Folio（Alt+Shift+S）"
+  },
+  "commands": {
+    "capture-current-page": {
+      "suggested_key": {
+        "default": "Alt+Shift+S"
+      },
+      "description": "静默保存当前页面到 Folio"
+    }
+  }
+}

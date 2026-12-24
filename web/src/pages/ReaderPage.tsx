@@ -1,0 +1,426 @@
+import { useEffect, useState } from 'react'
+import { Link, useParams, useSearchParams } from 'react-router-dom'
+import { ArrowLeft, ExternalLink, FolderPlus, Play } from 'lucide-react'
+import { api, formatTime, kindLabel, type TopicSummary, type UnifiedCard } from '../api'
+import { MarkdownRenderer } from '../components/MarkdownRenderer'
+
+interface ReaderPageProps {
+  topics: TopicSummary[]
+  serifMode: boolean
+  onToggleSerif: () => void
+  onRefreshTopics: () => void
+}
+
+function buildEmbedUrl (card: UnifiedCard, startSec: number): string | null {
+  if (card.platform === 'youtube') {
+    const m = card.id.replace(/^youtube-/, '')
+    return `https://www.youtube.com/embed/${encodeURIComponent(m)}?start=${Math.max(0, Math.floor(startSec))}&autoplay=1`
+  }
+  if (card.platform === 'bilibili') {
+    const bv = card.id.replace(/^bilibili-/, '').split('-cid')[0]
+    return `https://player.bilibili.com/player.html?bvid=${encodeURIComponent(bv)}&t=${Math.max(0, Math.floor(startSec))}&high_quality=1`
+  }
+  return null
+}
+
+function externalTimeUrl (card: UnifiedCard, sec: number): string {
+  const s = Math.max(0, Math.floor(sec || 0))
+  if (card.platform === 'bilibili') return `${card.url}${card.url.includes('?') ? '&' : '?'}t=${s}`
+  if (card.platform === 'youtube') return `${card.url}${card.url.includes('?') ? '&' : '?'}t=${s}s`
+  return card.url
+}
+
+export function ReaderPage ({ topics, serifMode, onToggleSerif, onRefreshTopics }: ReaderPageProps) {
+  const { id } = useParams<{ id: string }>()
+  const [searchParams] = useSearchParams()
+  const [card, setCard] = useState<UnifiedCard | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [playerActive, setPlayerActive] = useState(false)
+  const [playerTime, setPlayerTime] = useState(Number(searchParams.get('t') || 0))
+  const [lightboxFrame, setLightboxFrame] = useState<{ src: string; caption: string; t: number } | null>(null)
+  const [toast, setToast] = useState('')
+
+  useEffect(() => {
+    if (!id) return
+    setLoading(true)
+    setPlayerActive(false)
+    api.getSource(id)
+      .then(r => setCard(r.source))
+      .catch(() => setCard(null))
+      .finally(() => setLoading(false))
+  }, [id])
+
+  if (loading) return <div className="page-container" style={{ color: 'var(--ink-3)' }}>加载源卡片…</div>
+  if (!card) return <div className="page-container">未找到该卡片。</div>
+
+  const framesById = new Map((card.frames || []).map(f => [f.id, f]))
+
+  function handleSeek (sec: number) {
+    setPlayerTime(sec)
+    setPlayerActive(true)
+  }
+
+  async function toggleTopicMembership (slug: string) {
+    if (!card) return
+    const next = card.topics.includes(slug)
+      ? card.topics.filter(t => t !== slug)
+      : [...card.topics, slug]
+    await api.setSourceTopics(card.id, next)
+    setCard({ ...card, topics: next })
+    onRefreshTopics()
+    setToast(next.includes(slug) ? `已归入 ${slug}（可前往该专题点击重新编译）` : `已从 ${slug} 移出并加入排除名单`)
+    setTimeout(() => setToast(''), 3500)
+  }
+
+  const embedUrl = playerActive ? buildEmbedUrl(card, playerTime) : null
+
+  return (
+    <div className="page-container">
+      <div className="reader-topbar">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <Link to="/library" className="icon-btn bordered" style={{ textDecoration: 'none' }}>
+            <ArrowLeft size={14} /> 卡片库
+          </Link>
+          {card.topics.map(tp => (
+            <Link key={tp} to={`/wiki/${encodeURIComponent(tp)}`} className="topic-chip" style={{ textDecoration: 'none' }}>
+              {tp}
+            </Link>
+          ))}
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, position: 'relative' }}>
+          <button type="button" className="icon-btn bordered" onClick={onToggleSerif}>
+            Aa {serifMode ? '宋体' : '默认'}
+          </button>
+          <button type="button" className="icon-btn bordered" onClick={() => setPickerOpen(v => !v)}>
+            <FolderPlus size={14} /> 归入专题 ▾
+          </button>
+          {card.url && (
+            <a href={card.url} target="_blank" rel="noopener noreferrer" className="icon-btn bordered" style={{ textDecoration: 'none' }}>
+              原站 <ExternalLink size={13} />
+            </a>
+          )}
+
+          {pickerOpen && (
+            <div className="popover-panel">
+              <div className="eyebrow" style={{ padding: '2px 4px 6px' }}>选择归属专题</div>
+              {topics.map(t => {
+                const checked = card.topics.includes(t.slug)
+                return (
+                  <label key={t.slug} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 4px', cursor: 'pointer', fontSize: 13 }}>
+                    <input type="checkbox" checked={checked} onChange={() => void toggleTopicMembership(t.slug)} />
+                    <span>{t.title}</span>
+                  </label>
+                )
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {toast && (
+        <div style={{ marginBottom: 14, padding: '8px 14px', borderRadius: 8, background: 'var(--accent-soft)', color: 'var(--accent)', fontSize: 13 }}>
+          {toast}
+        </div>
+      )}
+
+      <div className="reader-grid">
+        {/* Left TOC */}
+        <nav className="reader-toc">
+          <div className="eyebrow" style={{ padding: '0 8px 6px' }}>
+            {card.kind === 'video' ? '时间轴导航' : '阅读导航'}
+          </div>
+          {card.timeline && card.timeline.length > 0 ? (
+            card.timeline.map((t, idx) => (
+              <button
+                key={idx}
+                type="button"
+                className="toc-item"
+                style={{ border: 'none', background: 'none', width: '100%', textAlign: 'left', cursor: 'pointer' }}
+                onClick={() => handleSeek(t.t)}
+              >
+                <span className="toc-time">{formatTime(t.t)}</span>
+                {t.title}
+              </button>
+            ))
+          ) : (
+            (card.sections || []).map((s, idx) => (
+              <a key={idx} href={`#s-${idx}`} className="toc-item">{s.heading}</a>
+            ))
+          )}
+        </nav>
+
+        {/* Main 680px Reading Column */}
+        <article className={`reader-column ${serifMode ? 'serif-mode' : ''}`}>
+          <div className="meta-row" style={{ marginBottom: 6 }}>
+            <span className={`type-dot ${card.kind}`} />
+            <span>{kindLabel(card.kind)}</span>
+            <span>·</span>
+            <span>{card.author}</span>
+            <span>·</span>
+            <span>{card.published}</span>
+            {card.duration && <><span>·</span><span>{card.duration}</span></>}
+            {card.readMinutes ? <><span>·</span><span>约 {card.readMinutes} 分钟</span></> : null}
+          </div>
+
+          <h1 className="article-title">{card.title}</h1>
+
+          {card.warnings && card.warnings.length > 0 && (
+            <div className="stale-notice">
+              <span>⚠ {card.warnings.join('；')}</span>
+            </div>
+          )}
+
+          {/* ── Type-Specific Native Renderers ── */}
+          {card.schemaVersion >= 2 && card.kind === 'video' && (
+            <>
+              {card.tldr && <div className="conclusion-box"><p className="conclusion-box-lead">{card.tldr}</p></div>}
+              <div className="prose-body">
+                {(card.sections || []).map((sec, idx) => (
+                  <section key={idx} id={`s-${idx}`}>
+                    <h2 style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+                      <span>{sec.heading}</span>
+                      {sec.t_start != null && (
+                        <button type="button" className="ts-chip" onClick={() => handleSeek(sec.t_start!)}>
+                          ▶ {formatTime(sec.t_start)}
+                        </button>
+                      )}
+                    </h2>
+                    <p>{sec.prose}</p>
+                    {(sec.frames || []).map(fid => {
+                      const f = framesById.get(fid)
+                      if (!f) return null
+                      return (
+                        <figure key={fid} className="figure-card">
+                          <img
+                            src={`/${f.assetPath}`}
+                            alt={f.caption}
+                            loading="lazy"
+                            onClick={() => setLightboxFrame({ src: `/${f.assetPath}`, caption: f.caption, t: f.t })}
+                          />
+                          <figcaption className="figure-cap">
+                            <button type="button" className="ts-chip" onClick={() => handleSeek(f.t)}>▶ {formatTime(f.t)}</button>
+                            <span>{f.caption}</span>
+                          </figcaption>
+                        </figure>
+                      )
+                    })}
+                  </section>
+                ))}
+                {card.limits && (
+                  <div className="counter-callout"><strong>适用边界：</strong>{card.limits}</div>
+                )}
+              </div>
+            </>
+          )}
+
+          {card.schemaVersion >= 2 && card.kind === 'discussion' && (
+            <>
+              {card.verdict && (
+                <div className="conclusion-box">
+                  <div style={{ fontSize: 12, color: 'var(--ink-2)', marginBottom: 6 }}>
+                    讨论结论 · 共识度：<strong>{card.verdict.consensus}</strong>
+                  </div>
+                  <p className="conclusion-box-lead">{card.verdict.text}</p>
+                </div>
+              )}
+              <div className="prose-body">
+                {card.op?.summary && (
+                  <section>
+                    <h2>主贴在问什么</h2>
+                    <p>{card.op.summary}</p>
+                    {card.op.quote && <div className="comment-quote">“{card.op.quote}”</div>}
+                  </section>
+                )}
+                {(card.stances || []).map((st, idx) => (
+                  <section key={idx}>
+                    <h2>{st.label} {st.weightPct != null && <span style={{ fontSize: 13, color: 'var(--ink-3)', fontWeight: 400 }}>· 高赞权重 {st.weightPct}%</span>}</h2>
+                    <p>{st.argument}</p>
+                    {(st.evidence || []).map((ev, ei) => (
+                      <div key={ei} className="comment-quote">
+                        <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11.5, color: 'var(--ink-3)', marginBottom: 4 }}>
+                          {ev.author || ev.c}{ev.score ? ` · ▲${ev.score}` : ''}
+                        </div>
+                        <div>“{ev.quote}”</div>
+                        {ev.translation && <div style={{ color: 'var(--ink-2)', marginTop: 4, fontSize: 13.5 }}>译：{ev.translation}</div>}
+                      </div>
+                    ))}
+                  </section>
+                ))}
+                {card.strongest_counter?.why && (
+                  <div className="counter-callout">
+                    <strong>最强反方{card.strongest_counter.author ? `（${card.strongest_counter.author}）` : ''}：</strong>
+                    {card.strongest_counter.why}
+                  </div>
+                )}
+                {card.practical && card.practical.length > 0 && (
+                  <section>
+                    <h2>可直接用的实操细节</h2>
+                    <ul>{card.practical.map((p, i) => <li key={i}>{p.text}</li>)}</ul>
+                  </section>
+                )}
+                {card.open_questions && card.open_questions.length > 0 && (
+                  <section>
+                    <h2>未解问题</h2>
+                    <ul>{card.open_questions.map((q, i) => <li key={i}>{q}</li>)}</ul>
+                  </section>
+                )}
+              </div>
+            </>
+          )}
+
+          {card.schemaVersion >= 2 && card.kind === 'thread' && (
+            <>
+              <div className="conclusion-box">
+                <p className="conclusion-box-lead">{typeof card.thesis === 'string' ? card.thesis : card.tldr}</p>
+              </div>
+              <div className="prose-body">
+                {(card.chain || []).map((step, idx) => (
+                  <section key={idx}>
+                    <h2>{idx + 1}. {step.heading || `论证步骤 ${idx + 1}`}</h2>
+                    <p>{step.prose}</p>
+                  </section>
+                ))}
+                {card.self_reported && card.self_reported.length > 0 && (
+                  <div className="counter-callout">
+                    <strong>作者自述（未独立验证）：</strong>
+                    <ul style={{ margin: '6px 0 0' }}>{card.self_reported.map((sr, i) => <li key={i}>{sr.text}</li>)}</ul>
+                  </div>
+                )}
+                {card.replies && card.replies.length > 0 && (
+                  <section>
+                    <h2>高价值纠错与补充</h2>
+                    <ul>{card.replies.map((r, i) => <li key={i}><strong>[{r.kind || '补充'}]</strong> {r.text}</li>)}</ul>
+                  </section>
+                )}
+                {card.resources && card.resources.length > 0 && (
+                  <section>
+                    <h2>提及资源</h2>
+                    <ul>{card.resources.map((r, i) => <li key={i}><a href={r.url} target="_blank" rel="noopener noreferrer">{r.title || r.url}</a></li>)}</ul>
+                  </section>
+                )}
+              </div>
+            </>
+          )}
+
+          {card.schemaVersion >= 2 && card.kind === 'article' && (
+            <>
+              {typeof card.thesis === 'object' && card.thesis && (
+                <div className="conclusion-box">
+                  <p className="conclusion-box-lead">{card.thesis.text}</p>
+                  {card.thesis.supports && card.thesis.supports.length > 0 && (
+                    <ul style={{ margin: '10px 0 0', paddingLeft: 18, fontSize: 14.5 }}>
+                      {card.thesis.supports.map((s, i) => <li key={i}>{s}</li>)}
+                    </ul>
+                  )}
+                </div>
+              )}
+              <div className="prose-body">
+                {(card.sections || []).map((sec, idx) => (
+                  <section key={idx} id={`s-${idx}`}>
+                    <h2>{sec.heading}</h2>
+                    <p>{sec.prose}</p>
+                  </section>
+                ))}
+                {(card.quotes || []).map((q, idx) => (
+                  <div key={idx} className="pull-quote">
+                    “{q.text}”
+                    {q.translation && <div style={{ fontFamily: 'var(--font-sans)', fontSize: 14, color: 'var(--ink-2)', marginTop: 8 }}>译：{q.translation}</div>}
+                  </div>
+                ))}
+                {card.data && card.data.length > 0 && (
+                  <section>
+                    <h2>关键数据与事实</h2>
+                    <table>
+                      <thead><tr><th>数值</th><th>语境</th><th>时点</th></tr></thead>
+                      <tbody>
+                        {card.data.map((d, i) => <tr key={i}><td><strong>{d.value}</strong></td><td>{d.context}</td><td>{d.as_of || '—'}</td></tr>)}
+                      </tbody>
+                    </table>
+                  </section>
+                )}
+                {card.stance && <div className="counter-callout"><strong>作者立场与利益相关：</strong>{card.stance}</div>}
+              </div>
+            </>
+          )}
+
+          {/* ── Legacy v1 Markdown Cards (148 existing sources natively supported!) ── */}
+          {card.schemaVersion === 1 && (
+            <>
+              {card.tldr && <div className="conclusion-box"><p className="conclusion-box-lead">{card.tldr}</p></div>}
+              <MarkdownRenderer markdown={card.proseMarkdown || card.markdown || ''} onSeekTime={card.kind === 'video' ? handleSeek : undefined} />
+            </>
+          )}
+        </article>
+
+        {/* Right Sticky Dock (Video Player Dock OR Reddit Stance Weights) */}
+        <aside className="reader-right">
+          {card.kind === 'video' && (
+            <div className="dock-box">
+              <div className="eyebrow" style={{ padding: '0 0 8px' }}>视频播放坞（按需加载）</div>
+              {embedUrl ? (
+                <div style={{ aspectRatio: '16 / 9', borderRadius: 6, overflow: 'hidden', background: '#000', marginBottom: 10 }}>
+                  <iframe
+                    src={embedUrl}
+                    title={card.title}
+                    style={{ width: '100%', height: '100%', border: 'none' }}
+                    allowFullScreen
+                  />
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setPlayerActive(true)}
+                  style={{
+                    width: '100%', aspectRatio: '16 / 9', borderRadius: 6, border: '1px solid var(--rule-2)',
+                    background: 'var(--surface-2)', color: 'var(--ink-2)', cursor: 'pointer',
+                    display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 6, marginBottom: 10
+                  }}
+                >
+                  <Play size={22} />
+                  <span>点击加载内嵌播放器</span>
+                </button>
+              )}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12 }}>
+                <span style={{ fontFamily: 'var(--font-mono)', color: 'var(--ink-3)' }}>当前时刻 {formatTime(playerTime)}</span>
+                <a href={externalTimeUrl(card, playerTime)} target="_blank" rel="noopener noreferrer">
+                  在原站跳转 ↗
+                </a>
+              </div>
+            </div>
+          )}
+
+          {card.kind === 'discussion' && card.stances && card.stances.length > 0 && (
+            <div className="dock-box">
+              <div className="eyebrow" style={{ padding: '0 0 8px' }}>阵营权重（按评论 Score）</div>
+              {card.stances.map((st, idx) => (
+                <div key={idx} className="stance-bar-row">
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{st.label}</span>
+                  <div className="stance-track"><div className="stance-fill" style={{ width: `${st.weightPct || 0}%` }} /></div>
+                  <span className="nav-count">{st.weightPct || 0}%</span>
+                </div>
+              ))}
+              <div style={{ fontSize: 11.5, color: 'var(--ink-3)', marginTop: 10 }}>
+                纳入分析 {card.analyzedCommentCount || 0} 条 / 总评论 {card.commentCount || 0}
+              </div>
+            </div>
+          )}
+        </aside>
+      </div>
+
+      {/* Lightbox for Keyframes */}
+      {lightboxFrame && (
+        <div className="lightbox-backdrop" onClick={() => setLightboxFrame(null)}>
+          <img src={lightboxFrame.src} alt={lightboxFrame.caption} onClick={e => e.stopPropagation()} />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, fontSize: 14 }}>
+            <button type="button" className="ts-chip" onClick={() => { handleSeek(lightboxFrame.t); setLightboxFrame(null) }}>
+              ▶ 跳到 {formatTime(lightboxFrame.t)}
+            </button>
+            <span>{lightboxFrame.caption}</span>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

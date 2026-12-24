@@ -9,6 +9,7 @@ credentials*.json
 my-wiki/
 
 # Runtime caches & logs
+data/
 bili-denoiser/data/
 *.log
 *.pid
@@ -16,8 +17,10 @@ bili-denoiser/data/
 tmp/
 .tmp/
 
-# Dependencies & OS/editor files
+# Dependencies & build output
 node_modules/
+web/node_modules/
+web/dist/
 .DS_Store
 .idea/
 .vscode/

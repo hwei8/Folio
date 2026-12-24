@@ -1,0 +1,144 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { deriveSourceId, normalizeCapturePayload, renderCardToMarkdown } from './contracts.mjs'
+import { checkEvidenceReadiness, summarizeEvidenceBundle } from './summarizer.mjs'
+import { createFolioServer } from './index.mjs'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const ROOT_DIR = path.resolve(__dirname, '..')
+const REAL_WIKI_DIR = path.join(ROOT_DIR, 'my-wiki')
+
+test('contracts: canonical sourceId across Bilibili (single & multi-P), YouTube, Reddit, X, Web', () => {
+  assert.equal(deriveSourceId({ url: 'https://www.bilibili.com/video/BV1Zk9FBwELs/?spm_id_from=333' }), 'bilibili-BV1Zk9FBwELs')
+  assert.equal(
+    deriveSourceId({ url: 'https://www.bilibili.com/video/BV1Zk9FBwELs/?p=2', video: { part: { index: 2, cid: '998877' } } }),
+    'bilibili-BV1Zk9FBwELs-cid998877'
+  )
+  assert.equal(deriveSourceId({ url: 'https://youtu.be/I82j7AzMU80?si=abc' }), 'youtube-I82j7AzMU80')
+  assert.equal(deriveSourceId({ url: 'https://www.reddit.com/r/LocalLLaMA/comments/1abcde/some_title/' }), 'reddit-1abcde')
+  assert.equal(deriveSourceId({ url: 'https://x.com/karpathy/status/1891234567890' }), 'x-1891234567890')
+  assert.ok(deriveSourceId({ url: 'https://stratechery.com/2026/harness/?utm_source=x' }).startsWith('web-'))
+})
+
+test('anti-hallucination evidence gate blocks empty transcript and thin paywall', () => {
+  const emptyVideo = checkEvidenceReadiness({ kind: 'video', transcriptSegments: [], frames: [] })
+  assert.equal(emptyVideo.ready, false)
+  assert.equal(emptyVideo.status, 'needs_capture')
+
+  const paywall = checkEvidenceReadiness({ kind: 'article', blocks: [{ id: 'P001', type: 'paragraph', text: 'Subscribe to read more.' }] })
+  assert.equal(paywall.ready, false)
+  assert.equal(paywall.status, 'needs_capture')
+
+  const partialArticle = checkEvidenceReadiness({ kind: 'article', blocks: [{ id: 'P001', type: 'paragraph', text: 'A'.repeat(400) }] })
+  assert.equal(partialArticle.ready, true)
+  assert.equal(partialArticle.quality, 'partial')
+})
+
+test('live Folio HTTP server against real 148-source my-wiki: health, topics, sources, hybrid CJK/FTS5 search, dedupe capture, SPA', async () => {
+  const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), 'folio-test-data-'))
+  const { server, worker } = createFolioServer({
+    wikiDir: REAL_WIKI_DIR,
+    dataDir: tmpData,
+    skipWikiCompile: true,
+    skipGit: true
+  })
+
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address()
+  const base = `http://127.0.0.1:${port}`
+
+  try {
+    const health = await fetch(`${base}/api/v1/health`).then(r => r.json())
+    assert.equal(health.ok, true)
+    assert.equal(health.topics, 5)
+    assert.ok(health.sources >= 148, `Expected >=148 sources, got ${health.sources}`)
+
+    const topicsRes = await fetch(`${base}/api/v1/topics`).then(r => r.json())
+    assert.equal(topicsRes.topics.length, 5)
+
+    const harness = await fetch(`${base}/api/v1/topics/Harness-Engineering`).then(r => r.json())
+    assert.equal(harness.topic.slug, 'Harness-Engineering')
+    assert.ok(harness.topic.refs.length >= 8)
+    assert.ok(harness.topic.body.includes('30 秒结论卡'))
+
+    const srcRes = await fetch(`${base}/api/v1/sources/bilibili-BV1Zk9FBwELs`).then(r => r.json())
+    assert.equal(srcRes.source.id, 'bilibili-BV1Zk9FBwELs')
+    assert.ok(srcRes.source.timeline.length > 5)
+
+    // 2-char CJK search ("笨区") via LIKE fallback
+    const cjkSearch = await fetch(`${base}/api/v1/search?q=${encodeURIComponent('笨区')}`).then(r => r.json())
+    assert.ok(cjkSearch.topics.some(t => t.slug === 'Harness-Engineering'))
+    assert.ok(cjkSearch.sources.length >= 1)
+
+    // FTS5 trigram search ("KV Cache")
+    const ftsSearch = await fetch(`${base}/api/v1/search?q=${encodeURIComponent('KV Cache')}`).then(r => r.json())
+    assert.ok(ftsSearch.topics.some(t => t.slug === '大模型底层架构与训练原理'))
+
+    // Duplicate capture detection on existing Bilibili video
+    const dupCap = await fetch(`${base}/api/v1/captures`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: 'https://www.bilibili.com/video/BV1Zk9FBwELs/' })
+    }).then(r => r.json())
+    assert.equal(dupCap.alreadyExists, true)
+    assert.equal(dupCap.sourceId, 'bilibili-BV1Zk9FBwELs')
+
+    // Built React SPA served at /
+    const spaResp = await fetch(`${base}/`)
+    assert.equal(spaResp.status, 200)
+    const html = await spaResp.text()
+    assert.ok(html.includes('Folio'))
+  } finally {
+    worker.stop()
+    await new Promise(resolve => server.close(resolve))
+    fs.rmSync(tmpData, { recursive: true, force: true })
+  }
+})
+
+test('live 1M summarizer smoke test: Reddit discussion card with code-calculated stance weights & deterministic Markdown export', async () => {
+  const payload = normalizeCapturePayload({
+    url: 'https://www.reddit.com/r/LocalLLaMA/comments/test99/is_harness_overhyped/',
+    kind: 'discussion',
+    platform: 'reddit',
+    metadata: {
+      title: 'Is Harness Engineering just a rebrand of standard software engineering?',
+      subreddit: 'r/LocalLLaMA',
+      score: 640,
+      commentCount: 4,
+      publishedAt: '2026-05-15'
+    },
+    posts: [
+      { id: 'OP', role: 'main', author: 'curious_eng', score: 640, text: 'Everyone keeps talking about Harness Engineering in 2026. Is this actually new or just retries + unit tests rebranded?' },
+      { id: 'C001', role: 'reply', parentId: 'OP', author: 'infra_vet', score: 420, text: 'The patterns like state machines and retries are old, but wiring deterministic browser/linter error feedback directly back into a probabilistic LLM loop so it self-heals is genuinely new.' },
+      { id: 'C002', role: 'reply', parentId: 'OP', author: 'minimalist_dev', score: 190, text: 'Counterpoint: every 6 months new models absorb half our harness code. Heavy harnesses become technical debt fast—keep them thin and deletable.' },
+      { id: 'C003', role: 'reply', parentId: 'C001', author: 'pragmatic_ops', score: 110, text: 'Practical tip: cap AGENTS.md under 200 lines and run a fresh context reset instead of compacting when the window passes 50%.' }
+    ]
+  })
+
+  const res = await summarizeEvidenceBundle({
+    sourceId: payload.sourceId,
+    kind: payload.kind,
+    platform: payload.platform,
+    url: payload.url,
+    canonicalUrl: payload.canonicalUrl,
+    capturedAt: payload.capturedAt,
+    metadata: payload.metadata,
+    posts: payload.posts,
+    coverage: payload.coverage
+  })
+
+  assert.equal(res.ok, true)
+  assert.equal(res.card.kind, 'discussion')
+  assert.ok(res.card.stances.length >= 2)
+  const weightSum = res.card.stances.reduce((acc, s) => acc + (s.weightPct || 0), 0)
+  assert.ok(weightSum >= 98 && weightSum <= 102, `Expected stance weights to sum ~100%, got ${weightSum}`)
+  assert.ok(res.card.strongest_counter?.why?.length > 10)
+
+  const md = renderCardToMarkdown(res.card)
+  assert.ok(md.includes('kind: "discussion"'))
+  assert.ok(md.includes('最强反方'))
+})
