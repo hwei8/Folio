@@ -2,6 +2,7 @@
 // Guarantees temporary media (MP4/WAV/candidates) is ALWAYS cleaned up after extraction!
 
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -15,6 +16,13 @@ async function hasBinary (name) {
   } catch {
     return false
   }
+}
+
+export async function resolveYtDlpBin () {
+  if (await hasBinary('yt-dlp')) return 'yt-dlp'
+  const localBin = path.join(os.homedir(), '.local', 'bin', 'yt-dlp')
+  if (fs.existsSync(localBin)) return localBin
+  return null
 }
 
 // ── Public Web Article Fallback (when URL submitted without Chrome extension) ─
@@ -86,16 +94,215 @@ function decodeHtmlEntities (s) {
     .replace(/&nbsp;/g, ' ')
 }
 
+// ── YouTube Innertube Native Fetcher (Metadata + Full Timestamped Captions in ~1.5s) ─
+export function parseYouTubeCaptionText (raw) {
+  const trimmed = String(raw || '').trim()
+  if (!trimmed) return []
+  if (trimmed.startsWith('{')) {
+    try {
+      const data = JSON.parse(trimmed)
+      const segs = []
+      let idx = 1
+      for (const ev of data.events || []) {
+        const text = (ev.segs || []).map(s => s.utf8 || '').join('').replace(/\s+/g, ' ').trim()
+        if (!text) continue
+        segs.push({
+          id: `T${String(idx++).padStart(4, '0')}`,
+          startMs: Number(ev.tStartMs || 0),
+          endMs: Number(ev.tStartMs || 0) + Number(ev.dDurationMs || 2000),
+          text
+        })
+      }
+      return segs
+    } catch {}
+  }
+
+  const decode = (s) => decodeHtmlEntities(String(s || '').replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))).replace(/\s+/g, ' ').trim()
+  const segs = []
+  let idx = 1
+  for (const m of trimmed.matchAll(/<p\b([^>]*)>([\s\S]*?)<\/p>/gi)) {
+    const attrs = m[1]
+    const t = Number(attrs.match(/\bt="(\d+)"/)?.[1] || 0)
+    const d = Number(attrs.match(/\bd="(\d+)"/)?.[1] || 2000)
+    const text = decode(m[2].replace(/<[^>]+>/g, ''))
+    if (!text) continue
+    segs.push({ id: `T${String(idx++).padStart(4, '0')}`, startMs: t, endMs: t + d, text })
+  }
+  if (segs.length > 0) return segs
+
+  for (const m of trimmed.matchAll(/<text\b([^>]*)>([\s\S]*?)<\/text>/gi)) {
+    const attrs = m[1]
+    const startSec = Number(attrs.match(/\bstart="([\d.]+)"/)?.[1] || 0)
+    const durSec = Number(attrs.match(/\bdur="([\d.]+)"/)?.[1] || 2)
+    const text = decode(m[2].replace(/<[^>]+>/g, ''))
+    if (!text) continue
+    segs.push({
+      id: `T${String(idx++).padStart(4, '0')}`,
+      startMs: Math.round(startSec * 1000),
+      endMs: Math.round((startSec + durSec) * 1000),
+      text
+    })
+  }
+  return segs
+}
+
+export async function fetchYouTubeInnertube (videoId) {
+  if (!videoId) return null
+  const htmlResp = await fetch(`https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`, {
+    headers: {
+      'Accept-Language': 'en-US,en;q=0.9',
+      'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36'
+    },
+    signal: AbortSignal.timeout(20000)
+  })
+  if (!htmlResp.ok) return null
+  const html = await htmlResp.text()
+  const key = html.match(/"INNERTUBE_API_KEY":"([^"]+)"/)?.[1]
+  if (!key) return null
+
+  const pResp = await fetch(`https://www.youtube.com/youtubei/v1/player?key=${encodeURIComponent(key)}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'User-Agent': 'com.google.android.youtube/20.10.38 (Linux; U; Android 14)'
+    },
+    body: JSON.stringify({
+      videoId,
+      context: { client: { clientName: 'ANDROID', clientVersion: '20.10.38', androidSdkVersion: 34, hl: 'en', gl: 'US' } }
+    }),
+    signal: AbortSignal.timeout(20000)
+  })
+  if (!pResp.ok) return null
+  const j = await pResp.json()
+  const vd = j.videoDetails || {}
+  const micro = j.microformat?.playerMicroformatRenderer || {}
+  const publishedRaw = micro.publishDate || micro.uploadDate || html.match(/"publishDate":"([^"]+)"/)?.[1] || ''
+  const tracks = j.captions?.playerCaptionsTracklistRenderer?.captionTracks || []
+
+  const chosen = tracks.find(t => /^zh/i.test(t.languageCode) && t.kind !== 'asr')
+    || tracks.find(t => /^zh/i.test(t.languageCode))
+    || tracks.find(t => /^en/i.test(t.languageCode) && t.kind !== 'asr')
+    || tracks.find(t => /^en/i.test(t.languageCode))
+    || tracks[0]
+
+  let transcriptSegments = []
+  if (chosen?.baseUrl) {
+    const cleanBase = chosen.baseUrl.replace(/([?&])fmt=[^&]+/g, '$1').replace(/[?&]$/, '')
+    const sep = cleanBase.includes('?') ? '&' : '?'
+    const capResp = await fetch(`${cleanBase}${sep}fmt=json3`, { signal: AbortSignal.timeout(20000) })
+    if (capResp.ok) {
+      transcriptSegments = parseYouTubeCaptionText(await capResp.text())
+    }
+  }
+
+  return {
+    metadata: {
+      title: vd.title || '',
+      author: vd.author || '',
+      publishedAt: publishedRaw ? String(publishedRaw).slice(0, 10) : '',
+      description: vd.shortDescription || '',
+      durationMs: Math.round((Number(vd.lengthSeconds) || 0) * 1000),
+      tags: Array.isArray(vd.keywords) ? vd.keywords.slice(0, 12) : []
+    },
+    transcriptSegments
+  }
+}
+
+export async function resolveYtDlpVideoStreamUrl (url) {
+  const bin = await resolveYtDlpBin()
+  if (!bin) return null
+  try {
+    const { stdout } = await execFileAsync(bin, [
+      '--js-runtimes', 'node',
+      '--no-warnings',
+      '-f', 'bestvideo[vcodec^=avc1][height<=720]/bestvideo[height<=720][ext=mp4]/best[height<=720]',
+      '--get-url',
+      url
+    ], { timeout: 30000 })
+    const line = stdout.trim().split(/\r?\n/).find(l => /^https?:\/\//.test(l))
+    return line || null
+  } catch {
+    return null
+  }
+}
+
+export async function extractKeyframesFromRemoteUrl (streamUrl, outAssetDir, { transcriptSegments = [], durationMs = 0, maxFrames = 12 } = {}) {
+  if (!streamUrl || !(await hasBinary('ffmpeg'))) return []
+  fs.mkdirSync(outAssetDir, { recursive: true })
+
+  const anchorTimestamps = new Set()
+  for (const seg of transcriptSegments) {
+    if (ANCHOR_PATTERN.test(seg.text || '')) {
+      anchorTimestamps.add(Math.round((seg.startMs || 0) / 1000) + 2)
+    }
+  }
+
+  const maxSegSec = transcriptSegments.length
+    ? Math.max(...transcriptSegments.map(s => Math.round((s.endMs || s.startMs || 0) / 1000)))
+    : 0
+  const totalDur = Math.max(durationMs > 0 ? durationMs / 1000 : 0, maxSegSec, 60)
+
+  const startPad = Math.min(20, Math.floor(totalDur * 0.03))
+  const endPad = Math.max(startPad + 15, Math.floor(totalDur * 0.95))
+  const span = Math.max(15, endPad - startPad)
+  const bucketSize = span / maxFrames
+
+  const picked = []
+  for (let i = 0; i < maxFrames; i++) {
+    const lo = startPad + i * bucketSize
+    const hi = startPad + (i + 1) * bucketSize
+    const mid = Math.round((lo + hi) / 2)
+    const anchorsInBucket = [...anchorTimestamps].filter(t => t >= lo && t < hi).sort((a, b) => Math.abs(a - mid) - Math.abs(b - mid))
+    const chosen = anchorsInBucket[0] ?? mid
+    if (picked.length === 0 || Math.abs(chosen - picked[picked.length - 1]) >= 10) {
+      picked.push(Math.round(chosen))
+    }
+  }
+
+  // Extract frames over HTTP Range seek in parallel batches of 4 (zero full-video download!)
+  const frames = []
+  const batchSize = 4
+  for (let i = 0; i < picked.length; i += batchSize) {
+    const batch = picked.slice(i, i + batchSize)
+    const settled = await Promise.all(batch.map(async (sec, offset) => {
+      const fid = `F${String(i + offset + 1).padStart(4, '0')}`
+      const outFile = path.join(outAssetDir, `${fid}.webp`)
+      try {
+        await execFileAsync('ffmpeg', [
+          '-loglevel', 'error',
+          '-ss', String(sec),
+          '-i', streamUrl,
+          '-frames:v', '1',
+          '-vf', 'scale=min(1600\\,iw):-2',
+          '-c:v', 'libwebp',
+          '-quality', '82',
+          '-y', outFile
+        ], { timeout: 25000 })
+        if (fs.existsSync(outFile) && fs.statSync(outFile).size > 512) {
+          return { id: fid, t: sec, filePath: outFile, bytes: fs.statSync(outFile).size }
+        }
+      } catch {
+        // Ignore single remote seek error
+      }
+      return null
+    }))
+    for (const f of settled) {
+      if (f) frames.push(f)
+    }
+  }
+  return frames
+}
+
 // ── yt-dlp Fallback (Metadata + Subtitles + Optional Temp Video for Keyframes) ─
 export async function fetchVideoViaYtDlp (url, jobCacheDir, { needSubtitles = true, needVideo = false } = {}) {
-  const ok = await hasBinary('yt-dlp')
-  if (!ok) {
+  const bin = await resolveYtDlpBin()
+  if (!bin) {
     return { available: false, warning: '服务端未安装 yt-dlp，需通过 Chrome 扩展捕获字幕与元数据' }
   }
   fs.mkdirSync(jobCacheDir, { recursive: true })
 
   // 1. Fetch metadata JSON
-  const { stdout } = await execFileAsync('yt-dlp', ['--dump-single-json', '--no-warnings', url], {
+  const { stdout } = await execFileAsync(bin, ['--js-runtimes', 'node', '--dump-single-json', '--no-warnings', url], {
     maxBuffer: 20 * 1024 * 1024,
     timeout: 60000
   })
@@ -119,27 +326,29 @@ export async function fetchVideoViaYtDlp (url, jobCacheDir, { needSubtitles = tr
   // 2. Fetch subtitles if needed
   if (needSubtitles) {
     try {
-      await execFileAsync('yt-dlp', [
+      await execFileAsync(bin, [
+        '--js-runtimes', 'node',
         '--skip-download', '--write-subs', '--write-auto-subs',
         '--sub-langs', 'zh-Hans,zh-CN,zh,ai-zh,en,en-US',
         '--sub-format', 'json3/srt/vtt',
         '-o', path.join(jobCacheDir, 'sub.%(ext)s'),
         url
       ], { timeout: 60000 })
-      const subFile = fs.readdirSync(jobCacheDir).find(f => /\.(json3|vtt|srt)$/i.test(f))
+      const subFile = fs.readdirSync(jobCacheDir).find(f => /\.(json3|vtt|srt|srv3|xml)$/i.test(f))
       if (subFile) {
         result.transcriptSegments = parseSubtitleFile(path.join(jobCacheDir, subFile))
       }
     } catch {
-      // Subtitles unavailable; caller handles Whisper fallback or needs_capture
+      // Subtitles unavailable; caller handles fallback or needs_capture
     }
   }
 
-  // 3. Optionally download capped <=1080p stream purely for keyframe extraction (deleted immediately after!)
+  // 3. Optionally download capped <=720p H.264 stream purely for keyframe extraction (deleted immediately after!)
   if (needVideo) {
     const outTpl = path.join(jobCacheDir, 'temp_video.%(ext)s')
-    await execFileAsync('yt-dlp', [
-      '-f', 'bestvideo[height<=1080][ext=mp4]/best[height<=1080][ext=mp4]/best',
+    await execFileAsync(bin, [
+      '--js-runtimes', 'node',
+      '-f', 'bestvideo[vcodec^=avc1][height<=720][filesize<160M]/bestvideo[vcodec^=avc1][height<=480]/bestvideo[height<=480][ext=mp4]/best[height<=720]',
       '--no-playlist',
       '-o', outTpl,
       url
@@ -186,7 +395,7 @@ function parseSubtitleFile (filePath) {
 }
 
 // ── High-Signal FFmpeg Scene + Semantic Anchor Keyframe Extractor (WebP) ────
-const ANCHOR_PATTERN = /(看这张图|如图|对比表|如下表|参数|架构图|流程图|代码|终端|基准|表格|数据|跑分|演示|界面|配置|价格|benchmark|architecture|diagram|table|chart|code|slide)/i
+const ANCHOR_PATTERN = /(看这张图|如图|对比表|如下表|参数|架构图|流程图|代码|终端|基准|表格|数据|跑分|演示|界面|配置|价格|benchmark|architecture|diagram|table|chart|code|slide|figure|graph|shown here|you can see|look at|screenshot|demo|terminal|pipeline)/i
 
 async function probeDurationSec (videoPath) {
   try {

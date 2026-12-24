@@ -13,9 +13,12 @@ import {
   downloadAndCompressAudio,
   downloadVideoForKeyframes,
   extractHighSignalKeyframes,
+  extractKeyframesFromRemoteUrl,
   fetchBilibiliPublicView,
   fetchVideoViaYtDlp,
-  fetchWebArticleFallback
+  fetchWebArticleFallback,
+  fetchYouTubeInnertube,
+  resolveYtDlpVideoStreamUrl
 } from './media.mjs'
 import { summarizeEvidenceBundle, transcribeAudioFile } from './summarizer.mjs'
 
@@ -170,8 +173,51 @@ export class FolioWorker extends EventEmitter {
           }
         }
 
-        // 1c. yt-dlp fallback for YouTube / non-Bilibili videos (or if Bilibili still has no transcript)
-        if ((!hasSubs || !bundle.metadata.title || (extractFramesEnabled && bundle.frames.length === 0 && bundle.platform !== 'bilibili'))) {
+        // 1b-yt. YouTube native Innertube captions + remote HTTP-Range 720p keyframe seek (zero full-video download!)
+        if (bundle.platform === 'youtube') {
+          const ytId = payload.externalId || (bundle.canonicalUrl.match(/(?:v=|youtu\.be\/|shorts\/)([A-Za-z0-9_-]{6,})/)?.[1] || '')
+          if (ytId && (!hasSubs || !bundle.metadata.title || !bundle.metadata.durationMs)) {
+            this._update(job.id, { captureStatus: 'extracting', progress: 26, stageMessage: '正在通过 YouTube Innertube 获取元数据与完整字幕…', warnings })
+            try {
+              const yt = await fetchYouTubeInnertube(ytId)
+              if (yt) {
+                if (!bundle.metadata.title && yt.metadata.title) bundle.metadata.title = yt.metadata.title
+                if (!bundle.metadata.author && yt.metadata.author) bundle.metadata.author = yt.metadata.author
+                if (!bundle.metadata.publishedAt && yt.metadata.publishedAt) bundle.metadata.publishedAt = yt.metadata.publishedAt
+                if (!bundle.metadata.description && yt.metadata.description) bundle.metadata.description = yt.metadata.description
+                if (!bundle.metadata.durationMs && yt.metadata.durationMs) bundle.metadata.durationMs = yt.metadata.durationMs
+                if (!hasSubs && yt.transcriptSegments.length > 0) {
+                  bundle.transcriptSegments = yt.transcriptSegments
+                  hasSubs = true
+                }
+              }
+            } catch (ytErr) {
+              warnings.push(`YouTube Innertube 获取失败：${String(ytErr.message || ytErr).slice(0, 100)}`)
+            }
+          }
+
+          if (extractFramesEnabled && bundle.frames.length === 0) {
+            this._update(job.id, { captureStatus: 'extracting', progress: 44, stageMessage: '正在远程定点抽取 YouTube 720p 关键帧（免全量下载）…', warnings })
+            try {
+              const streamUrl = await resolveYtDlpVideoStreamUrl(bundle.canonicalUrl)
+              if (streamUrl) {
+                bundle.frames = await extractKeyframesFromRemoteUrl(streamUrl, candidateFramesDir, {
+                  transcriptSegments: bundle.transcriptSegments,
+                  durationMs: bundle.metadata.durationMs,
+                  maxFrames: 12
+                })
+                if (bundle.frames.length > 0) {
+                  this._update(job.id, { captureStatus: 'extracting', progress: 55, stageMessage: `已远程抽取 ${bundle.frames.length} 张 720p 候选关键帧，准备多模态精炼…`, warnings })
+                }
+              }
+            } catch (frameErr) {
+              warnings.push(`YouTube 关键帧远程抽取跳过：${String(frameErr.message || frameErr).slice(0, 120)}`)
+            }
+          }
+        }
+
+        // 1c. yt-dlp fallback for YouTube / non-Bilibili videos (or if transcript/frames still missing)
+        if (!hasSubs || !bundle.metadata.title || (extractFramesEnabled && bundle.frames.length === 0 && bundle.platform !== 'bilibili')) {
           if (bundle.platform !== 'bilibili' || !hasSubs) {
             this._update(job.id, { captureStatus: 'extracting', progress: 35, stageMessage: hasSubs ? '尝试 yt-dlp 提取关键帧与元数据…' : '尝试 yt-dlp 兜底抓取字幕…' })
             const fb = await fetchVideoViaYtDlp(bundle.canonicalUrl, jobCacheDir, {

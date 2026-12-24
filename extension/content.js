@@ -276,43 +276,136 @@
     }
   }
 
+  function decodeEntities (s) {
+    return String(s || '')
+      .replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;|&apos;/g, "'")
+      .replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
+      .replace(/\s+/g, ' ')
+      .trim()
+  }
+
+  function parseYouTubeCaptions (raw) {
+    const trimmed = String(raw || '').trim()
+    if (!trimmed) return []
+    if (trimmed.startsWith('{')) {
+      try {
+        const json3 = JSON.parse(trimmed)
+        const segs = []
+        let idx = 1
+        for (const ev of json3.events || []) {
+          const text = cleanText((ev.segs || []).map(s => s.utf8 || '').join(''))
+          if (!text) continue
+          segs.push({
+            id: `T${String(idx++).padStart(4, '0')}`,
+            startMs: Number(ev.tStartMs || 0),
+            endMs: Number(ev.tStartMs || 0) + Number(ev.dDurationMs || 2000),
+            text
+          })
+        }
+        return segs
+      } catch {}
+    }
+    // XML <timedtext format="3"> (<p t="ms" d="ms"><s>...</s></p>) or legacy (<text start="sec" dur="sec">)
+    const segs = []
+    let idx = 1
+    for (const m of trimmed.matchAll(/<p\b([^>]*)>([\s\S]*?)<\/p>/gi)) {
+      const attrs = m[1]
+      const t = Number(attrs.match(/\bt="(\d+)"/)?.[1] || 0)
+      const d = Number(attrs.match(/\bd="(\d+)"/)?.[1] || 2000)
+      const text = decodeEntities(m[2].replace(/<[^>]+>/g, ''))
+      if (!text) continue
+      segs.push({ id: `T${String(idx++).padStart(4, '0')}`, startMs: t, endMs: t + d, text })
+    }
+    if (segs.length > 0) return segs
+    for (const m of trimmed.matchAll(/<text\b([^>]*)>([\s\S]*?)<\/text>/gi)) {
+      const attrs = m[1]
+      const startSec = Number(attrs.match(/\bstart="([\d.]+)"/)?.[1] || 0)
+      const durSec = Number(attrs.match(/\bdur="([\d.]+)"/)?.[1] || 2)
+      const text = decodeEntities(m[2].replace(/<[^>]+>/g, ''))
+      if (!text) continue
+      segs.push({
+        id: `T${String(idx++).padStart(4, '0')}`,
+        startMs: Math.round(startSec * 1000),
+        endMs: Math.round((startSec + durSec) * 1000),
+        text
+      })
+    }
+    return segs
+  }
+
   // ── 2. YouTube Video Adapter ────────────────────────────────────────────
   async function captureYouTube () {
-    const vid = new URLSearchParams(location.search).get('v') || ''
-    const title = cleanText(document.querySelector('h1.ytd-watch-metadata yt-formatted-string, h1.title')?.textContent) || document.title.replace(/ - YouTube$/, '')
-    const author = cleanText(document.querySelector('#owner #channel-name a, ytd-channel-name a')?.textContent) || ''
-    const publishedAt = metaContent('meta[itemprop="datePublished"]').slice(0, 10)
-    const description = metaContent('meta[name="description"]')
+    const vid = new URLSearchParams(location.search).get('v') || (location.pathname.match(/\/shorts\/([A-Za-z0-9_-]{6,})/)?.[1] || '')
+    let title = cleanText(document.querySelector('h1.ytd-watch-metadata yt-formatted-string, h1.title')?.textContent) || document.title.replace(/ - YouTube$/, '')
+    let author = cleanText(document.querySelector('#owner #channel-name a, ytd-channel-name a')?.textContent) || ''
+    let publishedAt = metaContent('meta[itemprop="datePublished"]').slice(0, 10)
+    let description = metaContent('meta[name="description"]')
+    let durationMs = 0
     const warnings = []
     let segments = []
+    let subtitleOrigin = 'automatic'
 
     try {
-      const scripts = [...document.querySelectorAll('script')].map(s => s.textContent || '')
-      const hit = scripts.find(t => t.includes('"captionTracks"'))
-      if (hit) {
-        const m = hit.match(/"captionTracks":(\[[\s\S]*?\])/)
+      // Avoid stale SPA <script> tags by fetching the fresh watch HTML for this videoId when needed
+      let html = ''
+      if (vid) {
+        const wResp = await fetch(`https://www.youtube.com/watch?v=${encodeURIComponent(vid)}`, { credentials: 'include' })
+        if (wResp.ok) html = await wResp.text()
+      }
+      const key = html.match(/"INNERTUBE_API_KEY":"([^"]+)"/)?.[1]
+      let tracks = []
+
+      if (vid && key) {
+        const pResp = await fetch(`https://www.youtube.com/youtubei/v1/player?key=${encodeURIComponent(key)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            videoId: vid,
+            context: { client: { clientName: 'WEB', clientVersion: '2.20260101.00.00', hl: 'zh-CN' } }
+          })
+        })
+        if (pResp.ok) {
+          const pJson = await pResp.json()
+          const vd = pJson?.videoDetails || {}
+          if (vd.title) title = vd.title
+          if (vd.author) author = vd.author
+          if (vd.shortDescription) description = vd.shortDescription
+          if (vd.lengthSeconds) durationMs = Number(vd.lengthSeconds) * 1000
+          const pub = pJson?.microformat?.playerMicroformatRenderer?.publishDate || pJson?.microformat?.playerMicroformatRenderer?.uploadDate
+          if (pub) publishedAt = String(pub).slice(0, 10)
+          tracks = pJson?.captions?.playerCaptionsTracklistRenderer?.captionTracks || []
+        }
+      }
+
+      // Fallback: extract captionTracks directly from watch HTML
+      if (tracks.length === 0 && html) {
+        const m = html.match(/"captionTracks":(\[[\s\S]*?\])/)
         if (m) {
-          const tracks = JSON.parse(m[1])
-          const track = tracks.find(t => /^zh/i.test(t.languageCode)) || tracks.find(t => /^en/i.test(t.languageCode)) || tracks[0]
-          if (track?.baseUrl) {
-            const resp = await fetch(`${track.baseUrl}&fmt=json3`)
-            const json3 = await resp.json()
-            let idx = 1
-            for (const ev of json3.events || []) {
-              const text = cleanText((ev.segs || []).map(s => s.utf8 || '').join(''))
-              if (!text) continue
-              segments.push({
-                id: `T${String(idx++).padStart(4, '0')}`,
-                startMs: Number(ev.tStartMs || 0),
-                endMs: Number(ev.tStartMs || 0) + Number(ev.dDurationMs || 2000),
-                text
-              })
-            }
-          }
+          try { tracks = JSON.parse(m[1]) } catch {}
+        }
+      }
+
+      const track = tracks.find(t => /^zh/i.test(t.languageCode) && t.kind !== 'asr')
+        || tracks.find(t => /^zh/i.test(t.languageCode))
+        || tracks.find(t => /^en/i.test(t.languageCode) && t.kind !== 'asr')
+        || tracks.find(t => /^en/i.test(t.languageCode))
+        || tracks[0]
+
+      if (track?.baseUrl) {
+        subtitleOrigin = track.kind === 'asr' ? 'automatic' : 'manual'
+        const cleanBase = track.baseUrl.replace(/([?&])fmt=[^&]+/g, '$1').replace(/[?&]$/, '')
+        const sep = cleanBase.includes('?') ? '&' : '?'
+        const resp = await fetch(`${cleanBase}${sep}fmt=json3`)
+        if (resp.ok) {
+          segments = parseYouTubeCaptions(await resp.text())
         }
       }
     } catch {
-      warnings.push('YouTube 页面字幕直取失败，将由服务端 yt-dlp 兜底')
+      warnings.push('YouTube 页面字幕直取失败，将由服务端自动兜底')
     }
 
     return {
@@ -321,9 +414,9 @@
       platform: 'youtube',
       url,
       externalId: vid || undefined,
-      metadata: { title, author, publishedAt, description },
+      metadata: { title, author, publishedAt, description, durationMs },
       video: {
-        transcript: segments.length ? { language: 'auto', origin: 'automatic', segments } : undefined
+        transcript: segments.length ? { language: 'auto', origin: subtitleOrigin, segments } : undefined
       },
       coverage: { transcript: segments.length ? 'complete' : 'missing', warnings }
     }

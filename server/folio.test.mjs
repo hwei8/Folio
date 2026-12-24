@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { deriveSourceId, normalizeCapturePayload, renderCardToMarkdown } from './contracts.mjs'
-import { sortBilibiliStreamUrls } from './media.mjs'
+import { parseYouTubeCaptionText, sortBilibiliStreamUrls } from './media.mjs'
 import { checkEvidenceReadiness, summarizeEvidenceBundle } from './summarizer.mjs'
 import { createFolioServer } from './index.mjs'
 
@@ -155,4 +155,18 @@ test('sortBilibiliStreamUrls prioritizes standard upos/akamai mirrors ahead of P
   assert.ok(sorted[1].includes('upos-'))
   assert.ok(sorted[2].includes('mcdn') || sorted[2].includes('szbdyd'))
   assert.ok(sorted[3].includes('mcdn') || sorted[3].includes('szbdyd'))
+})
+
+test('parseYouTubeCaptionText parses both timedtext format=3 XML and JSON3 captions cleanly', () => {
+  const xml = '<?xml version="1.0" encoding="utf-8" ?><timedtext format="3"><body><p t="1200" d="3500"><s>Hello </s><s>SWE-agent &amp; Claude Code</s></p><p t="5000" d="2000">It&#39;s live</p></body></timedtext>'
+  const segsXml = parseYouTubeCaptionText(xml)
+  assert.equal(segsXml.length, 2)
+  assert.equal(segsXml[0].startMs, 1200)
+  assert.equal(segsXml[0].text, 'Hello SWE-agent & Claude Code')
+  assert.equal(segsXml[1].text, "It's live")
+
+  const json3 = JSON.stringify({ events: [{ tStartMs: 2500, dDurationMs: 1500, segs: [{ utf8: 'Benchmark ' }, { utf8: 'chart' }] }] })
+  const segsJson = parseYouTubeCaptionText(json3)
+  assert.equal(segsJson.length, 1)
+  assert.equal(segsJson[0].text, 'Benchmark chart')
 })
