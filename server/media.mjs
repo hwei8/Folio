@@ -260,8 +260,24 @@ export async function extractKeyframesFromRemoteUrl (streamUrl, outAssetDir, { t
   }
 
   // Extract frames over HTTP Range seek in parallel batches of 4 (zero full-video download!)
+  return extractKeyframesAtTimestamps(streamUrl, picked, outAssetDir, { isRemote: true })
+}
+
+export async function extractKeyframesAtTimestamps (source, timestamps, outAssetDir, { isRemote = false, maxFrames = 22 } = {}) {
+  if (!source || !(await hasBinary('ffmpeg'))) return []
+  if (!isRemote && !fs.existsSync(source)) return []
+  fs.mkdirSync(outAssetDir, { recursive: true })
+
+  // Deduplicate & enforce >=8s spacing so we don't grab duplicate copies of the exact same slide
+  const sorted = [...new Set((timestamps || []).map(t => Math.max(2, Math.round(Number(t) || 0))))].sort((a, b) => a - b)
+  const picked = []
+  for (const t of sorted) {
+    if (picked.length === 0 || t - picked[picked.length - 1] >= 8) picked.push(t)
+    if (picked.length >= maxFrames) break
+  }
+
   const frames = []
-  const batchSize = 4
+  const batchSize = isRemote ? 4 : 3
   for (let i = 0; i < picked.length; i += batchSize) {
     const batch = picked.slice(i, i + batchSize)
     const settled = await Promise.all(batch.map(async (sec, offset) => {
@@ -271,18 +287,18 @@ export async function extractKeyframesFromRemoteUrl (streamUrl, outAssetDir, { t
         await execFileAsync('ffmpeg', [
           '-loglevel', 'error',
           '-ss', String(sec),
-          '-i', streamUrl,
+          '-i', source,
           '-frames:v', '1',
           '-vf', 'scale=min(1600\\,iw):-2',
           '-c:v', 'libwebp',
           '-quality', '82',
           '-y', outFile
-        ], { timeout: 25000 })
+        ], { timeout: isRemote ? 25000 : 20000 })
         if (fs.existsSync(outFile) && fs.statSync(outFile).size > 512) {
           return { id: fid, t: sec, filePath: outFile, bytes: fs.statSync(outFile).size }
         }
       } catch {
-        // Ignore single remote seek error
+        // Ignore single frame seek error
       }
       return null
     }))

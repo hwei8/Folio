@@ -78,9 +78,15 @@ export interface UnifiedCard {
   markdown?: string
   proseMarkdown?: string
   // Video v2
+  depthTier?: 'short' | 'standard' | 'lecture'
+  proseChars?: number
+  llmModel?: string
+  takeaways?: { text: string; sectionIndex?: number }[]
+  data_points?: { metric: string; value: string; context?: string; t?: number | null }[]
   timeline?: { t: number; title: string; gist?: string }[]
   sections?: { heading: string; t_start?: number; prose: string; frames?: string[]; p?: number[] }[]
   frames?: { id: string; t: number; caption: string; assetPath: string }[]
+  qa?: { q: string; a: string; t?: number | null }[]
   limits?: string
   skipped?: string[]
   // Reddit v2

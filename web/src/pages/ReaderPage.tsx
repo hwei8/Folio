@@ -129,9 +129,24 @@ export function ReaderPage ({ topics, serifMode, onToggleSerif, onRefreshTopics 
         {/* Left TOC */}
         <nav className="reader-toc">
           <div className="eyebrow" style={{ padding: '0 8px 6px' }}>
-            {card.kind === 'video' ? '时间轴导航' : '阅读导航'}
+            {card.kind === 'video' ? '章节与时间轴' : '阅读导航'}
           </div>
-          {card.timeline && card.timeline.length > 0 ? (
+          {card.schemaVersion >= 2 && card.sections && card.sections.length > 0 ? (
+            <>
+              {card.sections.map((s, idx) => (
+                <a key={idx} href={`#s-${idx}`} className="toc-item">
+                  {s.t_start != null && <span className="toc-time">{formatTime(s.t_start)}</span>}
+                  {s.heading}
+                </a>
+              ))}
+              {card.qa && card.qa.length > 0 && (
+                <a href="#s-qa" className="toc-item">
+                  <span className="toc-time">Q&A</span>
+                  课程问答精选（{card.qa.length}）
+                </a>
+              )}
+            </>
+          ) : card.timeline && card.timeline.length > 0 ? (
             card.timeline.map((t, idx) => (
               <button
                 key={idx}
@@ -144,11 +159,7 @@ export function ReaderPage ({ topics, serifMode, onToggleSerif, onRefreshTopics 
                 {t.title}
               </button>
             ))
-          ) : (
-            (card.sections || []).map((s, idx) => (
-              <a key={idx} href={`#s-${idx}`} className="toc-item">{s.heading}</a>
-            ))
-          )}
+          ) : null}
         </nav>
 
         {/* Main 680px Reading Column */}
@@ -161,6 +172,8 @@ export function ReaderPage ({ topics, serifMode, onToggleSerif, onRefreshTopics 
             <span>·</span>
             <span>{card.published}</span>
             {card.duration && <><span>·</span><span>{card.duration}</span></>}
+            {card.depthTier === 'lecture' && <><span>·</span><span>长课讲义</span></>}
+            {card.proseChars ? <><span>·</span><span>约 {card.proseChars.toLocaleString()} 字</span></> : null}
             {card.readMinutes ? <><span>·</span><span>约 {card.readMinutes} 分钟</span></> : null}
           </div>
 
@@ -175,7 +188,60 @@ export function ReaderPage ({ topics, serifMode, onToggleSerif, onRefreshTopics 
           {/* ── Type-Specific Native Renderers ── */}
           {card.schemaVersion >= 2 && card.kind === 'video' && (
             <>
-              {card.tldr && <div className="conclusion-box"><p className="conclusion-box-lead">{card.tldr}</p></div>}
+              {(card.tldr || (card.takeaways && card.takeaways.length > 0)) && (
+                <div className="conclusion-box">
+                  <div className="eyebrow" style={{ marginBottom: 6 }}>
+                    {card.depthTier === 'lecture' ? '1 分钟导读' : '核心结论'}
+                  </div>
+                  {card.tldr && <p className="conclusion-box-lead">{card.tldr}</p>}
+                  {card.takeaways && card.takeaways.length > 0 && (
+                    <ol style={{ margin: '10px 0 0', paddingLeft: 18, display: 'flex', flexDirection: 'column', gap: 6, fontSize: 14, lineHeight: 1.65 }}>
+                      {card.takeaways.map((tk, i) => (
+                        <li key={i}>
+                          <a href={`#s-${tk.sectionIndex ?? i}`} style={{ color: 'var(--ink-1)', textDecoration: 'none' }}>
+                            {tk.text}
+                          </a>
+                        </li>
+                      ))}
+                    </ol>
+                  )}
+                </div>
+              )}
+
+              {card.data_points && card.data_points.length > 0 && (
+                <section style={{ marginBottom: 24 }}>
+                  <div className="eyebrow" style={{ marginBottom: 8 }}>关键实验与数据速览</div>
+                  <div style={{ overflowX: 'auto' }}>
+                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13.5, lineHeight: 1.5 }}>
+                      <thead>
+                        <tr style={{ borderBottom: '1px solid var(--border-strong)', textAlign: 'left', color: 'var(--ink-2)' }}>
+                          <th style={{ padding: '6px 8px 6px 0' }}>指标 / 项目</th>
+                          <th style={{ padding: '6px 8px' }}>关键数值</th>
+                          <th style={{ padding: '6px 8px' }}>语境与条件</th>
+                          <th style={{ padding: '6px 0 6px 8px', whiteSpace: 'nowrap' }}>时点</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {card.data_points.map((d, idx) => (
+                          <tr key={idx} style={{ borderBottom: '1px solid var(--border)' }}>
+                            <td style={{ padding: '7px 8px 7px 0', fontWeight: 500 }}>{d.metric}</td>
+                            <td style={{ padding: '7px 8px', fontFamily: 'var(--font-mono)', fontSize: 12.5 }}>{d.value}</td>
+                            <td style={{ padding: '7px 8px', color: 'var(--ink-2)' }}>{d.context}</td>
+                            <td style={{ padding: '7px 0 7px 8px', whiteSpace: 'nowrap' }}>
+                              {d.t != null ? (
+                                <button type="button" className="ts-chip" onClick={() => handleSeek(d.t!)}>
+                                  ▶ {formatTime(d.t)}
+                                </button>
+                              ) : '—'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </section>
+              )}
+
               <div className="prose-body">
                 {(card.sections || []).map((sec, idx) => (
                   <section key={idx} id={`s-${idx}`}>
@@ -187,7 +253,7 @@ export function ReaderPage ({ topics, serifMode, onToggleSerif, onRefreshTopics 
                         </button>
                       )}
                     </h2>
-                    <p>{sec.prose}</p>
+                    <MarkdownRenderer markdown={sec.prose} />
                     {(sec.frames || []).map(fid => {
                       const f = framesById.get(fid)
                       if (!f) return null
@@ -208,6 +274,28 @@ export function ReaderPage ({ topics, serifMode, onToggleSerif, onRefreshTopics 
                     })}
                   </section>
                 ))}
+
+                {card.qa && card.qa.length > 0 && (
+                  <section id="s-qa" style={{ marginTop: 32, paddingTop: 20, borderTop: '1px solid var(--border)' }}>
+                    <h2>课程问答精选（Q&A）</h2>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 16, marginTop: 12 }}>
+                      {card.qa.map((item, idx) => (
+                        <div key={idx} className="comment-quote" style={{ margin: 0 }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 10, marginBottom: 6 }}>
+                            <strong style={{ color: 'var(--ink-1)', fontSize: 14.5 }}>Q：{item.q}</strong>
+                            {item.t != null && (
+                              <button type="button" className="ts-chip" onClick={() => handleSeek(item.t!)}>
+                                ▶ {formatTime(item.t)}
+                              </button>
+                            )}
+                          </div>
+                          <div style={{ color: 'var(--ink-2)', fontSize: 14.5, lineHeight: 1.75 }}>{item.a}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
+
                 {card.limits && (
                   <div className="counter-callout"><strong>适用边界：</strong>{card.limits}</div>
                 )}

@@ -18,6 +18,7 @@ import os from 'node:os'
 import crypto from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { completeUnified } from '../server/llm-client.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const ROOT_DIR = path.resolve(__dirname, '..')
@@ -89,89 +90,44 @@ function readDshOpencodeKey () {
 }
 
 function resolveLlmConfig (preferredProvider = '', preferredModel = '') {
-  if (process.env.LLM_API_KEY) {
-    return {
-      provider: 'custom',
-      baseUrl: (process.env.LLM_BASE_URL || 'https://openrouter.ai/api/v1').replace(/\/$/, ''),
-      apiKey: process.env.LLM_API_KEY,
-      model: preferredModel || process.env.LLM_MODEL || 'deepseek/deepseek-v4.1-flash'
-    }
+  const provider = preferredProvider || process.env.LLM_PROVIDER || 'opencode-go'
+  const opencodeModel = preferredModel && preferredModel.startsWith('opencode')
+    ? preferredModel
+    : (process.env.OPENCODE_MODEL || 'opencode-go/deepseek-v4.1-flash')
+  const openrouterModel = preferredModel && !preferredModel.startsWith('opencode')
+    ? preferredModel
+    : (process.env.OPENROUTER_MODEL || 'deepseek/deepseek-v4.1-flash')
+  return {
+    provider,
+    model: provider === 'openrouter' ? openrouterModel : opencodeModel,
+    opencodeModel,
+    openrouterModel
   }
-  const openrouterKey = process.env.OPENROUTER_API_KEY || readFileTrim(path.join(ROOT_DIR, '.secrets', 'openrouter.key'))
-  const opencodeKey = process.env.OPENCODE_GO_API_KEY || readFileTrim(path.join(ROOT_DIR, '.secrets', 'opencode-go.key')) || readDshOpencodeKey()
-
-  if (openrouterKey && preferredProvider !== 'opencode-go') {
-    return {
-      provider: 'openrouter',
-      baseUrl: 'https://openrouter.ai/api/v1',
-      apiKey: openrouterKey,
-      model: preferredModel || 'deepseek/deepseek-v4.1-flash'
-    }
-  }
-  if (opencodeKey) {
-    return {
-      provider: 'opencode-go',
-      baseUrl: 'https://opencode.ai/inference/go/openai/v1',
-      apiKey: opencodeKey,
-      model: preferredModel || 'deepseek-v4.1-flash'
-    }
-  }
-  throw new Error('No LLM API key found (.secrets/openrouter.key, OPENCODE_GO_API_KEY, or LLM_API_KEY)')
 }
 
 async function callLlm (cfg, { system, user, temperature = 0.2, maxTokens = 24576, jsonMode = false }) {
-  const body = {
-    model: cfg.model,
+  const res = await completeUnified({
+    system,
+    prompt: user,
+    jsonMode,
     temperature,
-    max_tokens: maxTokens,
-    messages: [
-      { role: 'system', content: system },
-      { role: 'user', content: user }
-    ]
-  }
-  if (jsonMode) body.response_format = { type: 'json_object' }
-
-  const resp = await fetch(`${cfg.baseUrl}/chat/completions`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${cfg.apiKey}`,
-      'HTTP-Referer': 'https://local.my-wiki',
-      'X-Title': 'Personal Markdown Wiki Builder v3'
-    },
-    body: JSON.stringify(body)
+    maxTokens,
+    preferredProvider: cfg.provider,
+    opencodeModel: cfg.opencodeModel || 'opencode-go/deepseek-v4.1-flash',
+    opencodeFallbackModel: 'opencode-go/gemini-4-argon',
+    openrouterModel: cfg.openrouterModel || 'deepseek/deepseek-v4.1-flash'
   })
-  const text = await resp.text()
-  if (!resp.ok) throw new Error(`LLM HTTP ${resp.status}: ${text.slice(0, 400)}`)
-  const data = JSON.parse(text)
-  const choice = data?.choices?.[0]
   return {
-    content: (choice?.message?.content || '').trim(),
-    finishReason: choice?.finish_reason || '',
-    usage: data?.usage || null
+    content: res.content,
+    parsed: res.parsed,
+    finishReason: 'stop',
+    usage: res.usage || null
   }
-}
-
-function parseJsonResponse (raw) {
-  try { return JSON.parse(raw) } catch {}
-  const m = raw.match(/\{[\s\S]*\}/)
-  if (!m) throw new Error(`Expected JSON from LLM, got: ${raw.slice(0, 300)}`)
-  return JSON.parse(m[0])
 }
 
 async function callLlmJson (cfg, opts) {
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    const res = await callLlm(cfg, { ...opts, jsonMode: true })
-    if (res.finishReason === 'length' || !res.content) {
-      if (attempt === 2) throw new Error(`LLM JSON truncated or empty (finish_reason=${res.finishReason}, len=${res.content.length})`)
-      continue
-    }
-    try {
-      return { parsed: parseJsonResponse(res.content), raw: res }
-    } catch (err) {
-      if (attempt === 2) throw err
-    }
-  }
+  const res = await callLlm(cfg, { ...opts, jsonMode: true })
+  return { parsed: res.parsed, raw: res }
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────

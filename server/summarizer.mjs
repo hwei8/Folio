@@ -3,94 +3,86 @@
 // code-calculated Reddit stance weights, and cliché linting.
 
 import fs from 'node:fs'
-import path from 'node:path'
-import os from 'node:os'
-import { fileURLToPath } from 'node:url'
 import { formatDuration } from './contracts.mjs'
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url))
-const ROOT_DIR = path.resolve(__dirname, '..')
+import { completeUnified, parseJsonResponse, resolveOpenRouterConfig } from './llm-client.mjs'
 
 const CLICHE_RE = /^(本视频主要介绍了|本文主要介绍了|在这个视频中|UP主表示|总之|综上所述|值得注意的是)/
 
-function readFileTrim (p) {
-  try { return fs.existsSync(p) ? fs.readFileSync(p, 'utf8').trim() : '' } catch { return '' }
-}
-
 export function resolveLlmConfig () {
-  if (process.env.LLM_API_KEY) {
-    return {
-      provider: 'custom',
-      baseUrl: (process.env.LLM_BASE_URL || 'https://openrouter.ai/api/v1').replace(/\/$/, ''),
-      apiKey: process.env.LLM_API_KEY,
-      model: process.env.LLM_MODEL || 'google/gemini-3.8-flash'
-    }
+  const provider = process.env.LLM_PROVIDER || 'opencode-go'
+  return {
+    provider,
+    opencodeModel: process.env.OPENCODE_MODEL || 'opencode-go/deepseek-v4.1-flash',
+    opencodeFallbackModel: process.env.OPENCODE_FALLBACK_MODEL || 'opencode-go/gemini-4-argon',
+    openrouterModel: process.env.OPENROUTER_MODEL || 'google/gemini-3.8-flash'
   }
-  const openrouterKey = process.env.OPENROUTER_API_KEY || readFileTrim(path.join(ROOT_DIR, '.secrets', 'openrouter.key'))
-  if (openrouterKey) {
-    return {
-      provider: 'openrouter',
-      baseUrl: 'https://openrouter.ai/api/v1',
-      apiKey: openrouterKey,
-      // Multimodal 1M-context capable model by default
-      model: process.env.LLM_MODEL || 'google/gemini-3.8-flash'
-    }
-  }
-  const opencodeKey = process.env.OPENCODE_GO_API_KEY || readFileTrim(path.join(os.homedir(), '.dsh', '.credentials.yaml'))
-  if (opencodeKey) {
-    return {
-      provider: 'opencode-go',
-      baseUrl: 'https://opencode.ai/inference/go/openai/v1',
-      apiKey: opencodeKey,
-      model: process.env.LLM_MODEL || 'deepseek-v4.1-flash'
-    }
-  }
-  throw new Error('No LLM API key configured (.secrets/openrouter.key or LLM_API_KEY)')
 }
 
-function parseJsonResponse (raw) {
-  try { return JSON.parse(raw) } catch {}
-  const m = String(raw || '').match(/\{[\s\S]*\}/)
-  if (!m) throw new Error(`LLM returned non-JSON: ${String(raw || '').slice(0, 260)}`)
-  return JSON.parse(m[0])
+async function callMultimodalJson (cfg, { system, prompt, images = [], temperature = 0.2, maxTokens = 24576, timeoutMs = 240000 }) {
+  return completeUnified({
+    system,
+    prompt,
+    images,
+    jsonMode: true,
+    temperature,
+    maxTokens,
+    preferredProvider: cfg.provider || 'opencode-go',
+    opencodeModel: cfg.opencodeModel || 'opencode-go/deepseek-v4.1-flash',
+    opencodeFallbackModel: cfg.opencodeFallbackModel || 'opencode-go/gemini-4-argon',
+    openrouterModel: cfg.openrouterModel || 'google/gemini-3.8-flash',
+    timeoutMs
+  })
 }
 
-async function callMultimodalJson (cfg, { system, userContent, temperature = 0.2, maxTokens = 16384 }) {
-  for (let attempt = 1; attempt <= 2; attempt++) {
-    const resp = await fetch(`${cfg.baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${cfg.apiKey}`,
-        'HTTP-Referer': 'https://local.folio-wiki',
-        'X-Title': 'Folio 1M Multimodal Summarizer'
-      },
-      body: JSON.stringify({
-        model: cfg.model,
-        temperature,
-        max_tokens: maxTokens,
-        response_format: { type: 'json_object' },
-        messages: [
-          { role: 'system', content: system },
-          { role: 'user', content: userContent }
-        ]
-      })
-    })
-    const text = await resp.text()
-    if (!resp.ok) throw new Error(`LLM HTTP ${resp.status}: ${text.slice(0, 320)}`)
-    const data = JSON.parse(text)
-    const choice = data?.choices?.[0]
-    const raw = (choice?.message?.content || '').trim()
-    if (!raw || choice?.finish_reason === 'length') {
-      if (attempt === 2) throw new Error(`LLM output incomplete (finish_reason=${choice?.finish_reason}, len=${raw.length})`)
-      continue
-    }
-    try {
-      return { parsed: parseJsonResponse(raw), usage: data?.usage || null }
-    } catch (err) {
-      if (attempt === 2) throw err
-    }
+// ── Automatic 3-Tier Video Depth Classifier ─────────────────────────────────
+export function classifyVideoTier (bundle) {
+  const segs = bundle.transcriptSegments || []
+  const totalChars = segs.reduce((acc, s) => acc + (s.text || '').length, 0)
+  const maxSegSec = segs.length ? Math.max(...segs.map(s => Math.round((s.endMs || s.startMs || 0) / 1000))) : 0
+  const durationSec = Math.max(Math.round((bundle.metadata?.durationMs || 0) / 1000), maxSegSec)
+
+  if (durationSec >= 2100 || totalChars >= 16000) {
+    return { tier: 'lecture', label: '长课讲义', targetRange: '4,800–6,800 字', maxFrames: 20, durationSec, totalChars }
   }
+  if (durationSec >= 720 || totalChars >= 4500) {
+    return { tier: 'standard', label: '深度笔记', targetRange: '1,800–3,200 字', maxFrames: 14, durationSec, totalChars }
+  }
+  return { tier: 'short', label: '精炼卡片', targetRange: '800–1,400 字', maxFrames: 10, durationSec, totalChars }
+}
+
+// ── Stage 1 (Long Lecture): Text-First Outline + Semantic Frame Timestamp Picker ─
+export async function planLectureStructureAndFrames (bundle, { llmConfig = null } = {}) {
+  const cfg = llmConfig || resolveLlmConfig()
+  const tierInfo = classifyVideoTier(bundle)
+  const transcriptText = (bundle.transcriptSegments || [])
+    .map(s => `[${formatDuration((s.startMs || 0) / 1000)} | ${Math.round((s.startMs || 0) / 1000)}s] ${s.text}`)
+    .join('\n')
+
+  const system = [
+    '你是资深技术课程编辑。你正在为一段长课程/深度讲座做“第一阶段结构规划与精准 PPT 抽帧点名”。',
+    '任务：通读带时间戳的完整字幕，输出两件事：',
+    '1. `outline`：8–12 个逻辑连贯的讲义章节（含开始/结束秒数与核心讲点，若末尾有 Q&A 问答需单独规划）；',
+    '2. `frameRequests`：挑出 18–22 个最可能展示关键 PPT、架构图、实验对比表、基准折线图、公式或代码的精确秒数 `t`（在讲者提到图表/案例后 +2 到 +4 秒，确保画面稳定；避开纯开场寒暄和纯人像口播；覆盖全片各章节）。',
+    '严格输出合法 JSON，不带 Markdown 围栏：',
+    '{',
+    '  "outline": [{"heading": "章节标题", "t_start": 0, "t_end": 420, "focus": "本节必须写透的核心机制/实验/对比"}],',
+    '  "frameRequests": [{"t": 245, "reason": "展示 SWE-bench 早期解决率对比图"}]',
+    '}'
+  ].join('\n')
+
+  const prompt = [
+    `<meta>标题: ${bundle.metadata.title || bundle.sourceId} | 作者: ${bundle.metadata.author || 'Unknown'} | 时长: ${formatDuration(tierInfo.durationSec)}</meta>`,
+    '<transcript>',
+    transcriptText,
+    '</transcript>'
+  ].join('\n')
+
+  const { parsed } = await callMultimodalJson(cfg, { system, prompt, temperature: 0.15, maxTokens: 8192, timeoutMs: 180000 })
+  const outline = Array.isArray(parsed.outline) ? parsed.outline : []
+  const frameRequests = (Array.isArray(parsed.frameRequests) ? parsed.frameRequests : [])
+    .map(r => ({ t: Math.max(3, Math.round(Number(r.t) || 0)), reason: String(r.reason || '').slice(0, 80) }))
+    .filter(r => r.t > 0 && (tierInfo.durationSec <= 0 || r.t < tierInfo.durationSec - 5))
+  return { outline, frameRequests }
 }
 
 const SHARED_RULES = [
@@ -178,9 +170,10 @@ export async function summarizeEvidenceBundle (bundle, { llmConfig = null } = {}
   return summarizeArticle(cfg, bundle, gate.quality, warnings)
 }
 
-// ── Multimodal Audio Transcription (via OpenRouter Gemini 3.8 Flash input_audio) ─
-export async function transcribeAudioFile (filePath, { format = 'mp3', title = '', llmConfig = null } = {}) {
-  const cfg = llmConfig || resolveLlmConfig()
+// ── Multimodal Audio Transcription (OpenRouter Gemini input_audio fallback for no-subtitle videos) ─
+export async function transcribeAudioFile (filePath, { format = 'mp3', title = '' } = {}) {
+  const orCfg = resolveOpenRouterConfig('google/gemini-3.8-flash')
+  if (!orCfg) throw new Error('Audio transcription requires OpenRouter API key (.secrets/openrouter.key)')
   const b64 = fs.readFileSync(filePath).toString('base64')
   const system = [
     '你是一个精准的中文/双语语音转写助手。',
@@ -194,7 +187,30 @@ export async function transcribeAudioFile (filePath, { format = 'mp3', title = '
     { type: 'input_audio', input_audio: { data: b64, format } }
   ]
 
-  const { parsed } = await callMultimodalJson(cfg, { system, userContent, temperature: 0.1, maxTokens: 16384 })
+  const resp = await fetch(`${orCfg.baseUrl}/chat/completions`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${orCfg.apiKey}`,
+      'HTTP-Referer': 'https://local.folio-wiki',
+      'X-Title': 'Folio Audio Transcription'
+    },
+    body: JSON.stringify({
+      model: orCfg.model,
+      temperature: 0.1,
+      max_tokens: 16384,
+      response_format: { type: 'json_object' },
+      messages: [
+        { role: 'system', content: system },
+        { role: 'user', content: userContent }
+      ]
+    })
+  })
+  const text = await resp.text()
+  if (!resp.ok) throw new Error(`Audio transcription HTTP ${resp.status}: ${text.slice(0, 260)}`)
+  const data = JSON.parse(text)
+  const raw = (data?.choices?.[0]?.message?.content || '').trim()
+  const parsed = parseJsonResponse(raw)
   const rawSegs = Array.isArray(parsed.segments) ? parsed.segments : []
   return rawSegs.map((s, idx) => ({
     id: `T${String(idx + 1).padStart(4, '0')}`,
@@ -205,22 +221,55 @@ export async function transcribeAudioFile (filePath, { format = 'mp3', title = '
 }
 
 async function summarizeVideo (cfg, bundle, quality, warnings) {
+  const tierInfo = classifyVideoTier(bundle)
+  const isLecture = tierInfo.tier === 'lecture'
+  const isStandard = tierInfo.tier === 'standard'
+
+  const depthRules = isLecture
+    ? [
+        '【当前档位：长课 / 深度讲义模式（目标总正文 4,800–6,800 中文字！）】',
+        '- 这是一场长课程/深度技术讲座，读者希望**读完这份讲义就能代替重刷 1+ 小时视频**，严禁写成干瘪的 1,000 字目录提纲！',
+        '- 必须输出 **8–12 个逻辑递进的深度章节**，每节正文 **450–700 中文字**，每节用 `\\n\\n` 分成 2–4 个节奏舒适的自然段（禁止一整块 600 字不换行的文字墙！）。',
+        '- 强制保留四类高含金量干货：',
+        '  1) **机制与因果推导**（为什么旧方案失败、新架构具体怎么运作、设计权衡在哪里）；',
+        '  2) **具体论文/工具/基准数字**（不要只说“提升显著”，必须把字幕或 PPT 图中提到的具体百分比、版本、代码行数、成本、消融对比写出来）；',
+        '  3) **反直觉判断与讲师原话洞见**（必要时在段内用简洁要点列出核心对比，但保持流畅专栏文风）；',
+        '  4) **末尾 Q&A 问答精选**：若视频有听众问答环节，务必提取 3–6 个最有启发的问题与讲师回答放入 `qa` 数组！',
+        '- 必须输出 **顶部 1 分钟导读**：`takeaways`（4–6 条带条件的核心收获，每条标注对应的 `sectionIndex` 0-based 序号）以及 `data_points`（4–8 条最关键的基准/实验/量化数据速览表）。',
+        '- 从传入的关键帧图片中精选 **8–14 张**真正含 PPT/架构图/实验表/代码的高信息密度画面（果断剔除纯讲师人像/过场黑屏），将画面里口播略过的关键数字或图例写进正文与 ≤45 字客观图注。'
+      ]
+    : isStandard
+      ? [
+          '【当前档位：中长深度笔记模式（目标总正文 1,800–3,200 中文字）】',
+          '- 输出 **5–7 个章节**，每节 **300–500 字**（用 `\\n\\n` 分成 2 个自然段），保留完整论证机制、对比数据与关键案例。',
+          '- 输出 3–5 条 `takeaways` 与关键 `data_points`（有量化数据时填）。',
+          '- 从候选帧中精选 5–9 张高信息密度图表/代码/界面帧（不选纯人像口播）。'
+        ]
+      : [
+          '【当前档位：短评精炼卡片模式（目标总正文 800–1,400 中文字）】',
+          '- 输出 **3–4 个章节**，每节 **180–350 字**，利落讲清核心论证、关键证据与边界。',
+          '- 精选 2–6 张高信息密度关键帧（不选纯人像口播）。'
+        ]
+
   const system = [
     SHARED_RULES,
     '',
     '【视频卡片专属规范】：',
     '- **防张冠李戴首要核验**：先检查 `<transcript>` 的主题是否与 `<meta>` 的标题/简介明显吻合！如果字幕讲的是完全不相干的另一个视频（例如标题讲手机、字幕讲减肥），必须立即返回 `{"mismatch": true, "mismatchReason": "说明不匹配原因"}`，严禁硬总结！',
-    '- 提炼作者的核心论证、机制解释、前后对比数据、画面中的图表/代码、以及适用边界。',
-    '- 若提供了精选关键帧图片（带 [F0001 | MM:SS] 标签），只在对应小节真正讲到画面内容时将其 ID 填入该节 `frames` 字段，并为选中的帧写 ≤40 字客观画面描述（不评价，不选纯人像口播）。',
-    '- 严格输出 JSON：',
+    ...depthRules,
+    '- 若提供了精选关键帧图片（带 [F0001 | MM:SS] 标签），只在对应小节真正讲到画面内容时将其 ID 填入该节 `frames` 字段，并为选中的帧写 ≤45 字客观画面描述。',
+    '- 严格输出合法 JSON（不带 Markdown 代码围栏）：',
     '{',
     '  "mismatch": false,',
-    '  "tldr": "≤60字，一句话说清核心结论与价值",',
-    '  "timeline": [{"t": 0, "title": "≤14字章节名", "gist": "≤40字陈述句"}],',
-    '  "sections": [{"heading": "陈述式标题", "t_start": 0, "prose": "150–400字连贯段落", "frames": ["F0001"]}],',
-    '  "frames": [{"id": "F0001", "t": 120, "caption": "画面里有什么，≤40字"}],',
+    '  "tldr": "≤70字，一句话说清核心判断与价值",',
+    '  "takeaways": [{"text": "带条件的核心结论（≤60字）", "sectionIndex": 0}],',
+    '  "data_points": [{"metric": "基准/指标名", "value": "具体数值/对比", "context": "语境与条件", "t": 1200}],',
+    '  "timeline": [{"t": 0, "title": "≤16字章节名", "gist": "≤45字陈述句"}],',
+    '  "sections": [{"heading": "陈述式标题", "t_start": 0, "prose": "分段流畅正文（用\\\\n\\\\n分段）", "frames": ["F0001"]}],',
+    '  "frames": [{"id": "F0001", "t": 120, "caption": "画面里有什么，≤45字"}],',
+    '  "qa": [{"q": "听众核心问题", "a": "讲师核心回答与洞见（2–4句）", "t": 4500}],',
     '  "claims": [{"text": "可沉淀进专题的关键主张或数据", "t": 120}],',
-    '  "limits": "作者自述边界或前提；无则为空字符串",',
+    '  "limits": "作者自述边界、局限或前提；无则为空字符串",',
     '  "skipped": ["00:00-00:30 片头/广告"],',
     '  "tags": ["标签1", "标签2"]',
     '}'
@@ -230,33 +279,42 @@ async function summarizeVideo (cfg, bundle, quality, warnings) {
     .map(s => `[${s.id} | ${formatDuration((s.startMs || 0) / 1000)}] ${s.text}`)
     .join('\n')
 
-  const headerText = [
+  const outlineHint = Array.isArray(bundle.plannedOutline) && bundle.plannedOutline.length > 0
+    ? [
+        '',
+        '<planned_outline>',
+        ...bundle.plannedOutline.map((o, idx) => `${idx + 1}. [${formatDuration(o.t_start || 0)}-${formatDuration(o.t_end || 0)}] ${o.heading} — 重点：${o.focus || ''}`),
+        '</planned_outline>'
+      ].join('\n')
+    : ''
+
+  const prompt = [
     `<meta>`,
     `标题: ${bundle.metadata.title || bundle.sourceId}`,
-    `作者: ${bundle.metadata.author || 'Unknown'} | 发布日期: ${bundle.metadata.publishedAt || 'unknown'} | 时长: ${formatDuration((bundle.metadata.durationMs || 0) / 1000)}`,
-    bundle.metadata.description ? `简介: ${bundle.metadata.description.slice(0, 1200)}` : '',
+    `作者: ${bundle.metadata.author || 'Unknown'} | 发布日期: ${bundle.metadata.publishedAt || 'unknown'} | 时长: ${formatDuration(tierInfo.durationSec)} | 档位: ${tierInfo.label}（目标 ${tierInfo.targetRange}）`,
+    bundle.metadata.description ? `简介: ${bundle.metadata.description.slice(0, 1500)}` : '',
     `</meta>`,
+    outlineHint,
     '',
     '<transcript>',
     transcriptText,
     '</transcript>'
   ].filter(Boolean).join('\n')
 
-  const frames = (bundle.frames || []).slice(0, 12)
-  let userContent
-  if (frames.length > 0) {
-    userContent = [{ type: 'text', text: headerText + '\n\n以下是带时间戳的候选关键帧（仅选高信息密度图表/PPT/代码帧）：' }]
-    for (const f of frames) {
-      if (!f.filePath || !fs.existsSync(f.filePath)) continue
-      const b64 = fs.readFileSync(f.filePath).toString('base64')
-      userContent.push({ type: 'text', text: `[${f.id} | ${formatDuration(f.t)}]` })
-      userContent.push({ type: 'image_url', image_url: { url: `data:image/webp;base64,${b64}` } })
-    }
-  } else {
-    userContent = headerText
-  }
+  const maxImgCount = isLecture ? 22 : isStandard ? 14 : 10
+  const frames = (bundle.frames || []).slice(0, maxImgCount)
+  const images = frames.map(f => ({
+    label: `[${f.id} | ${formatDuration(f.t)}]`,
+    filePath: f.filePath
+  }))
 
-  const { parsed } = await callMultimodalJson(cfg, { system, userContent })
+  const { parsed, provider, model } = await callMultimodalJson(cfg, {
+    system,
+    prompt,
+    images,
+    maxTokens: isLecture ? 32768 : 16384,
+    timeoutMs: isLecture ? 300000 : 180000
+  })
   if (parsed.mismatch) {
     return {
       ok: false,
@@ -291,7 +349,34 @@ async function summarizeVideo (cfg, bundle, quality, warnings) {
     frames: (s.frames || []).filter(fid => validFrameIds.has(fid))
   })).filter(s => s.prose.length > 0)
 
-  const durationStr = bundle.metadata.durationMs ? formatDuration(bundle.metadata.durationMs / 1000) : ''
+  const takeaways = (Array.isArray(parsed.takeaways) ? parsed.takeaways : [])
+    .map(t => typeof t === 'string'
+      ? { text: cleanCliche(t), sectionIndex: 0 }
+      : { text: cleanCliche(String(t.text || '')), sectionIndex: Number.isFinite(Number(t.sectionIndex)) ? Number(t.sectionIndex) : 0 })
+    .filter(t => t.text)
+    .slice(0, 6)
+
+  const dataPoints = (Array.isArray(parsed.data_points) ? parsed.data_points : [])
+    .map(d => ({
+      metric: String(d.metric || '').trim(),
+      value: String(d.value || '').trim(),
+      context: String(d.context || '').trim(),
+      t: d.t != null ? Number(d.t) : null
+    }))
+    .filter(d => d.metric && d.value)
+    .slice(0, 10)
+
+  const qa = (Array.isArray(parsed.qa) ? parsed.qa : [])
+    .map(item => ({
+      q: String(item.q || '').trim(),
+      a: cleanCliche(String(item.a || '')),
+      t: item.t != null ? Number(item.t) : null
+    }))
+    .filter(item => item.q && item.a)
+    .slice(0, 8)
+
+  const proseChars = sections.reduce((acc, s) => acc + s.prose.length, 0) + qa.reduce((acc, item) => acc + item.a.length, 0)
+  const durationStr = tierInfo.durationSec ? formatDuration(tierInfo.durationSec) : ''
   return {
     ok: true,
     card: {
@@ -299,6 +384,9 @@ async function summarizeVideo (cfg, bundle, quality, warnings) {
       schemaVersion: 2,
       kind: 'video',
       platform: bundle.platform,
+      depthTier: tierInfo.tier,
+      proseChars,
+      llmModel: `${provider}:${model}`,
       title: bundle.metadata.title || bundle.sourceId,
       author: bundle.metadata.author || 'Unknown',
       published: (bundle.metadata.publishedAt || 'unknown').slice(0, 10),
@@ -308,9 +396,12 @@ async function summarizeVideo (cfg, bundle, quality, warnings) {
       quality,
       warnings,
       tldr: cleanCliche(String(parsed.tldr || '')),
+      takeaways,
+      data_points: dataPoints,
       timeline: (parsed.timeline || []).map(t => ({ t: Number(t.t || 0), title: String(t.title || ''), gist: String(t.gist || '') })),
       sections,
       frames: validFrames,
+      qa,
       claims: (parsed.claims || []).map(c => ({ text: String(c.text || ''), t: Number(c.t || 0) })),
       limits: String(parsed.limits || '').trim(),
       skipped: Array.isArray(parsed.skipped) ? parsed.skipped.map(String) : [],
@@ -352,7 +443,7 @@ async function summarizeReddit (cfg, bundle, quality, warnings) {
   }
   lines.push('</posts>')
 
-  const { parsed } = await callMultimodalJson(cfg, { system, userContent: lines.join('\n') })
+  const { parsed } = await callMultimodalJson(cfg, { system, prompt: lines.join('\n') })
 
   // Deterministically calculate stance weights from real comment scores!
   const rawStances = Array.isArray(parsed.stances) ? parsed.stances : []
@@ -457,7 +548,7 @@ async function summarizeThread (cfg, bundle, quality, warnings) {
   })
   lines.push('</thread>')
 
-  const { parsed } = await callMultimodalJson(cfg, { system, userContent: lines.join('\n') })
+  const { parsed } = await callMultimodalJson(cfg, { system, prompt: lines.join('\n') })
   return {
     ok: true,
     card: {
@@ -513,7 +604,7 @@ async function summarizeArticle (cfg, bundle, quality, warnings) {
   })
   lines.push('</article>')
 
-  const { parsed } = await callMultimodalJson(cfg, { system, userContent: lines.join('\n') })
+  const { parsed } = await callMultimodalJson(cfg, { system, prompt: lines.join('\n') })
 
   // Verify every pull quote is an actual verbatim substring of the article!
   const quotes = (parsed.quotes || []).filter(q => {

@@ -13,6 +13,7 @@ import {
   downloadAndCompressAudio,
   downloadVideoForKeyframes,
   extractHighSignalKeyframes,
+  extractKeyframesAtTimestamps,
   extractKeyframesFromRemoteUrl,
   fetchBilibiliPublicView,
   fetchVideoViaYtDlp,
@@ -20,7 +21,7 @@ import {
   fetchYouTubeInnertube,
   resolveYtDlpVideoStreamUrl
 } from './media.mjs'
-import { summarizeEvidenceBundle, transcribeAudioFile } from './summarizer.mjs'
+import { classifyVideoTier, planLectureStructureAndFrames, summarizeEvidenceBundle, transcribeAudioFile } from './summarizer.mjs'
 
 const execFileAsync = promisify(execFile)
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -150,34 +151,11 @@ export class FolioWorker extends EventEmitter {
           }
         }
 
-        // 1b. High-signal FFmpeg keyframe extraction (enabled by default for Bilibili DASH streams!)
-        if (extractFramesEnabled && bundle.platform === 'bilibili' && (videoStreamUrls.length > 0 || (bvid && cid))) {
-          this._update(job.id, { captureStatus: 'extracting', progress: 48, stageMessage: '正在拉取轻量视频流并提取场景与语义关键帧…', warnings })
-          try {
-            const dl = await downloadVideoForKeyframes(videoStreamUrls, jobCacheDir, {
-              referer: bundle.canonicalUrl,
-              bvid,
-              cid
-            })
-            if (dl?.filePath) {
-              bundle.frames = await extractHighSignalKeyframes(dl.filePath, candidateFramesDir, {
-                transcriptSegments: bundle.transcriptSegments,
-                durationMs: bundle.metadata.durationMs,
-                maxFrames: 12
-              })
-              try { fs.unlinkSync(dl.filePath) } catch {}
-              this._update(job.id, { captureStatus: 'extracting', progress: 55, stageMessage: `已提取 ${bundle.frames.length} 张候选关键帧，准备多模态精炼…`, warnings })
-            }
-          } catch (frameErr) {
-            warnings.push(`视频关键帧提取跳过：${String(frameErr.message || frameErr).slice(0, 120)}`)
-          }
-        }
-
-        // 1b-yt. YouTube native Innertube captions + remote HTTP-Range 720p keyframe seek (zero full-video download!)
+        // 1a-yt. YouTube native Innertube metadata + full timestamped captions (~1.5s)
         if (bundle.platform === 'youtube') {
           const ytId = payload.externalId || (bundle.canonicalUrl.match(/(?:v=|youtu\.be\/|shorts\/)([A-Za-z0-9_-]{6,})/)?.[1] || '')
           if (ytId && (!hasSubs || !bundle.metadata.title || !bundle.metadata.durationMs)) {
-            this._update(job.id, { captureStatus: 'extracting', progress: 26, stageMessage: '正在通过 YouTube Innertube 获取元数据与完整字幕…', warnings })
+            this._update(job.id, { captureStatus: 'extracting', progress: 22, stageMessage: '正在通过 YouTube Innertube 获取元数据与完整字幕…', warnings })
             try {
               const yt = await fetchYouTubeInnertube(ytId)
               if (yt) {
@@ -195,28 +173,77 @@ export class FolioWorker extends EventEmitter {
               warnings.push(`YouTube Innertube 获取失败：${String(ytErr.message || ytErr).slice(0, 100)}`)
             }
           }
+        }
 
-          if (extractFramesEnabled && bundle.frames.length === 0) {
-            this._update(job.id, { captureStatus: 'extracting', progress: 44, stageMessage: '正在远程定点抽取 YouTube 720p 关键帧（免全量下载）…', warnings })
-            try {
-              const streamUrl = await resolveYtDlpVideoStreamUrl(bundle.canonicalUrl)
-              if (streamUrl) {
-                bundle.frames = await extractKeyframesFromRemoteUrl(streamUrl, candidateFramesDir, {
-                  transcriptSegments: bundle.transcriptSegments,
-                  durationMs: bundle.metadata.durationMs,
-                  maxFrames: 12
-                })
-                if (bundle.frames.length > 0) {
-                  this._update(job.id, { captureStatus: 'extracting', progress: 55, stageMessage: `已远程抽取 ${bundle.frames.length} 张 720p 候选关键帧，准备多模态精炼…`, warnings })
-                }
-              }
-            } catch (frameErr) {
-              warnings.push(`YouTube 关键帧远程抽取跳过：${String(frameErr.message || frameErr).slice(0, 120)}`)
-            }
+        // 1b. For long lectures (>35m or >16k chars), run Stage-1 text planner to choose 18-22 exact PPT/chart timestamps!
+        const tierInfo = classifyVideoTier(bundle)
+        let requestedFrameTs = []
+        if (hasSubs && tierInfo.tier === 'lecture') {
+          this._update(job.id, { captureStatus: 'extracting', progress: 34, stageMessage: `识别为长课（${Math.round(tierInfo.durationSec / 60)} 分钟），正在规划讲义大纲并点名关键 PPT 时间点…`, warnings })
+          try {
+            const plan = await planLectureStructureAndFrames(bundle)
+            bundle.plannedOutline = plan.outline
+            requestedFrameTs = (plan.frameRequests || []).map(r => r.t)
+          } catch (planErr) {
+            warnings.push(`长课第一阶段规划跳过（回退常规抽帧）：${String(planErr.message || planErr).slice(0, 100)}`)
           }
         }
 
-        // 1c. yt-dlp fallback for YouTube / non-Bilibili videos (or if transcript/frames still missing)
+        // 1c-bili. High-signal FFmpeg keyframe extraction for Bilibili DASH streams
+        if (extractFramesEnabled && bundle.platform === 'bilibili' && (videoStreamUrls.length > 0 || (bvid && cid))) {
+          this._update(job.id, { captureStatus: 'extracting', progress: 46, stageMessage: '正在拉取轻量视频流并提取关键帧…', warnings })
+          try {
+            const dl = await downloadVideoForKeyframes(videoStreamUrls, jobCacheDir, {
+              referer: bundle.canonicalUrl,
+              bvid,
+              cid
+            })
+            if (dl?.filePath) {
+              bundle.frames = requestedFrameTs.length >= 6
+                ? await extractKeyframesAtTimestamps(dl.filePath, requestedFrameTs, candidateFramesDir, { isRemote: false, maxFrames: tierInfo.maxFrames })
+                : await extractHighSignalKeyframes(dl.filePath, candidateFramesDir, {
+                  transcriptSegments: bundle.transcriptSegments,
+                  durationMs: bundle.metadata.durationMs,
+                  maxFrames: tierInfo.maxFrames
+                })
+              try { fs.unlinkSync(dl.filePath) } catch {}
+              this._update(job.id, { captureStatus: 'extracting', progress: 55, stageMessage: `已提取 ${bundle.frames.length} 张候选关键帧，准备多模态精炼…`, warnings })
+            }
+          } catch (frameErr) {
+            warnings.push(`视频关键帧提取跳过：${String(frameErr.message || frameErr).slice(0, 120)}`)
+          }
+        }
+
+        // 1c-yt. Remote HTTP-Range 720p keyframe seek for YouTube (zero full-video download!)
+        if (extractFramesEnabled && bundle.platform === 'youtube' && bundle.frames.length === 0) {
+          this._update(job.id, {
+            captureStatus: 'extracting',
+            progress: 46,
+            stageMessage: requestedFrameTs.length >= 6
+              ? `正在远程定点抽取模型点名的 ${requestedFrameTs.length} 张 720p 课程 PPT（免全量下载）…`
+              : '正在远程定点抽取 YouTube 720p 关键帧（免全量下载）…',
+            warnings
+          })
+          try {
+            const streamUrl = await resolveYtDlpVideoStreamUrl(bundle.canonicalUrl)
+            if (streamUrl) {
+              bundle.frames = requestedFrameTs.length >= 6
+                ? await extractKeyframesAtTimestamps(streamUrl, requestedFrameTs, candidateFramesDir, { isRemote: true, maxFrames: tierInfo.maxFrames })
+                : await extractKeyframesFromRemoteUrl(streamUrl, candidateFramesDir, {
+                  transcriptSegments: bundle.transcriptSegments,
+                  durationMs: bundle.metadata.durationMs,
+                  maxFrames: tierInfo.maxFrames
+                })
+              if (bundle.frames.length > 0) {
+                this._update(job.id, { captureStatus: 'extracting', progress: 55, stageMessage: `已远程抽取 ${bundle.frames.length} 张 720p 候选关键帧，准备生成${tierInfo.label}…`, warnings })
+              }
+            }
+          } catch (frameErr) {
+            warnings.push(`YouTube 关键帧远程抽取跳过：${String(frameErr.message || frameErr).slice(0, 120)}`)
+          }
+        }
+
+        // 1d. yt-dlp fallback for YouTube / non-Bilibili videos (or if transcript/frames still missing)
         if (!hasSubs || !bundle.metadata.title || (extractFramesEnabled && bundle.frames.length === 0 && bundle.platform !== 'bilibili')) {
           if (bundle.platform !== 'bilibili' || !hasSubs) {
             this._update(job.id, { captureStatus: 'extracting', progress: 35, stageMessage: hasSubs ? '尝试 yt-dlp 提取关键帧与元数据…' : '尝试 yt-dlp 兜底抓取字幕…' })

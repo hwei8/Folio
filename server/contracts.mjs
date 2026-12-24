@@ -186,6 +186,22 @@ export function renderCardToMarkdown (card) {
   }
 
   if (card.kind === 'video') {
+    if (card.takeaways?.length) {
+      lines.push('## 核心要点速览', '')
+      for (const tk of card.takeaways) {
+        const text = typeof tk === 'string' ? tk : tk.text
+        if (text) lines.push(`- ${text}`)
+      }
+      lines.push('')
+    }
+    if (card.data_points?.length) {
+      lines.push('## 关键实验与数据速览', '', '| 指标/项目 | 数值/结论 | 语境 | 时点 |', '|---|---|---|---|')
+      for (const d of card.data_points) {
+        const ts = d.t != null ? `[${formatDuration(d.t)}](${timestampHref(card.url, d.t)})` : '—'
+        lines.push(`| ${d.metric || ''} | ${d.value || ''} | ${d.context || ''} | ${ts} |`)
+      }
+      lines.push('')
+    }
     if (card.timeline?.length) {
       lines.push('## 时间轴导航', '')
       for (const t of card.timeline) {
@@ -203,6 +219,13 @@ export function renderCardToMarkdown (card) {
         if (f?.assetPath) {
           lines.push(`![${f.caption || fid}](../${f.assetPath})`, `*${formatDuration(f.t)} — ${f.caption || ''}*`, '')
         }
+      }
+    }
+    if (card.qa?.length) {
+      lines.push('## 课程问答精选（Q&A）', '')
+      for (const item of card.qa) {
+        const ts = item.t != null ? ` [${formatDuration(item.t)}](${timestampHref(card.url, item.t)})` : ''
+        lines.push(`### Q：${item.q}${ts}`, '', item.a, '')
       }
     }
     if (card.limits) lines.push('## 边界与局限', '', card.limits, '')
