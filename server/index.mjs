@@ -424,13 +424,16 @@ export function createFolioServer ({
         return jsonResp(res, 200, { ok: true })
       }
 
-      // ── Static Assets (my-wiki/assets/*) ──
+      // ── Static Assets (check web/dist/assets first, then my-wiki/assets) ──
       if (req.method === 'GET' && pathname.startsWith('/assets/')) {
-        const assetFile = safeResolveUnder(path.join(wikiDir, 'assets'), pathname.slice('/assets/'.length))
-        if (assetFile && fs.existsSync(assetFile) && fs.statSync(assetFile).isFile()) {
-          const ext = path.extname(assetFile).toLowerCase()
+        const rel = pathname.slice('/assets/'.length)
+        const webAsset = safeResolveUnder(path.join(webDistDir, 'assets'), rel)
+        const wikiAsset = safeResolveUnder(path.join(wikiDir, 'assets'), rel)
+        const hit = [webAsset, wikiAsset].find(p => p && fs.existsSync(p) && fs.statSync(p).isFile())
+        if (hit) {
+          const ext = path.extname(hit).toLowerCase()
           res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream', 'Cache-Control': 'public, max-age=86400' })
-          return fs.createReadStream(assetFile).pipe(res)
+          return fs.createReadStream(hit).pipe(res)
         }
         return jsonResp(res, 404, { error: 'Asset not found' })
       }
