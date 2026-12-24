@@ -1,0 +1,1288 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Folio — Personal Knowledge Workbench UI Mockup</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--font-sans, "Inter", "PingFang SC", "Noto Sans SC", -apple-system, sans-serif);
+      font-size: 13.5px;
+      line-height: 1.6;
+    }
+
+    /* Folio Editorial Palette — Paper (Light) & Graphite (Dark) */
+    .folio-app {
+      --f-bg: #F7F5F0;
+      --f-surface: #FFFFFF;
+      --f-surface-2: #F1EEE7;
+      --f-rule: #E6E1D7;
+      --f-rule-2: #D6D0C4;
+      --f-ink: #1F1D1A;
+      --f-ink-2: #55514B;
+      --f-ink-3: #8C867C;
+      --f-accent: #2F55A4;
+      --f-accent-soft: #E7ECF6;
+      --f-warn: #A7651A;
+      --f-warn-soft: #F6EEDF;
+      --f-danger: #B23B2E;
+      --f-ok: #3C7A4A;
+      --t-video: #A0552B;
+      --t-reddit: #C0623A;
+      --t-thread: #3F4B5C;
+      --t-article: #3E6B5A;
+      --f-serif: "Source Serif 4", "Noto Serif SC", "Songti SC", Georgia, serif;
+      --f-mono: var(--font-mono, "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace);
+      --f-shadow-pop: 0 2px 6px rgba(0,0,0,0.06), 0 14px 32px -8px rgba(30,25,15,0.22);
+
+      background: var(--f-bg);
+      color: var(--f-ink);
+      border: 1px solid var(--f-rule);
+      border-radius: 12px;
+      overflow: hidden;
+      position: relative;
+      transition: background 0.18s ease, color 0.18s ease;
+    }
+
+    .folio-app[data-theme="dark"] {
+      --f-bg: #141413;
+      --f-surface: #1B1B19;
+      --f-surface-2: #232320;
+      --f-rule: #2C2B28;
+      --f-rule-2: #3A3935;
+      --f-ink: #E9E5DC;
+      --f-ink-2: #B3AEA4;
+      --f-ink-3: #7E796F;
+      --f-accent: #8DA8E0;
+      --f-accent-soft: #1F2737;
+      --f-warn: #D9A55A;
+      --f-warn-soft: #2B2418;
+      --f-danger: #E07A6C;
+      --f-ok: #7FB58A;
+      --t-video: #D08A5E;
+      --t-reddit: #D98A63;
+      --t-thread: #A3AEBE;
+      --t-article: #86B5A0;
+      --f-shadow-pop: 0 12px 36px -6px rgba(0,0,0,0.65);
+    }
+
+    /* Top Mockup Switcher Bar */
+    .mockup-chrome {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 8px 14px;
+      background: var(--f-surface-2);
+      border-bottom: 1px solid var(--f-rule);
+      font-size: 12px;
+    }
+    .chrome-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .chrome-tag {
+      font-family: var(--f-mono);
+      font-size: 11px;
+      color: var(--f-ink-3);
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+    .chrome-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .pill-btn {
+      appearance: none;
+      border: 1px solid var(--f-rule-2);
+      background: var(--f-surface);
+      color: var(--f-ink-2);
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: all 0.14s ease;
+    }
+    .pill-btn:hover {
+      border-color: var(--f-accent);
+      color: var(--f-ink);
+    }
+    .pill-btn.active {
+      background: var(--f-accent-soft);
+      border-color: var(--f-accent);
+      color: var(--f-accent);
+      font-weight: 600;
+    }
+
+    /* App Shell */
+    .app-layout {
+      display: grid;
+      grid-template-columns: 188px 1fr;
+      min-height: 670px;
+    }
+    @media (max-width: 640px) {
+      .app-layout { grid-template-columns: 1fr; }
+      .sidebar { display: none; }
+    }
+
+    /* Left Sidebar */
+    .sidebar {
+      background: var(--f-bg);
+      border-right: 1px solid var(--f-rule);
+      padding: 14px 10px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 14px;
+    }
+    .brand-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 6px 8px;
+    }
+    .brand-logo {
+      font-family: var(--f-serif);
+      font-size: 17px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--f-ink);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .kbd-btn {
+      font-family: var(--f-mono);
+      font-size: 10.5px;
+      padding: 2px 6px;
+      border-radius: 5px;
+      border: 1px solid var(--f-rule-2);
+      background: var(--f-surface);
+      color: var(--f-ink-3);
+      cursor: pointer;
+    }
+    .kbd-btn:hover { border-color: var(--f-accent); color: var(--f-accent); }
+    .nav-group { display: flex; flex-direction: column; gap: 2px; }
+    .eyebrow {
+      font-size: 10.5px;
+      font-weight: 600;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--f-ink-3);
+      padding: 10px 8px 4px;
+    }
+    .nav-item {
+      appearance: none;
+      width: 100%;
+      border: none;
+      background: transparent;
+      color: var(--f-ink-2);
+      font-size: 12.5px;
+      padding: 6px 8px;
+      border-radius: 6px;
+      text-align: left;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      transition: background 0.12s, color 0.12s;
+    }
+    .nav-item:hover { background: var(--f-surface-2); color: var(--f-ink); }
+    .nav-item.active { background: var(--f-surface); color: var(--f-ink); font-weight: 600; box-shadow: inset 0 0 0 1px var(--f-rule); }
+    .nav-count {
+      font-family: var(--f-mono);
+      font-size: 11px;
+      color: var(--f-ink-3);
+      font-variant-numeric: tabular-nums;
+    }
+    .nav-dot-live {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-family: var(--f-mono);
+      font-size: 10.5px;
+      color: var(--f-accent);
+    }
+    .nav-dot-live::before {
+      content: "";
+      width: 6px;
+      height: 6px;
+      border-radius: 999px;
+      background: var(--f-accent);
+    }
+
+    /* Main Stage */
+    .stage {
+      background: var(--f-surface);
+      padding: 22px 26px;
+      position: relative;
+      min-width: 0;
+    }
+
+    /* Type Dot */
+    .tdot {
+      display: inline-block;
+      width: 6px;
+      height: 6px;
+      border-radius: 999px;
+      flex-shrink: 0;
+      vertical-align: middle;
+    }
+    .tdot.video { background: var(--t-video); }
+    .tdot.reddit { background: var(--t-reddit); }
+    .tdot.thread { background: var(--t-thread); }
+    .tdot.article { background: var(--t-article); }
+
+    /* Home View */
+    .home-date {
+      font-size: 12px;
+      color: var(--f-ink-3);
+      margin-bottom: 14px;
+    }
+    .topic-shelf {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 22px;
+    }
+    @media (max-width: 540px) { .topic-shelf { grid-template-columns: 1fr; } }
+    .cover-card {
+      background: var(--f-bg);
+      border: 1px solid var(--f-rule);
+      border-radius: 8px;
+      padding: 16px 18px;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 10px;
+      transition: border-color 0.14s ease;
+    }
+    .cover-card:hover { border-color: var(--f-accent); }
+    .cover-eyebrow {
+      font-family: var(--f-mono);
+      font-size: 10px;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: var(--f-ink-3);
+      margin-bottom: 6px;
+    }
+    .cover-thesis {
+      font-family: var(--f-serif);
+      font-size: 15.5px;
+      font-weight: 600;
+      line-height: 1.45;
+      color: var(--f-ink);
+      margin: 0;
+    }
+    .cover-meta {
+      font-family: var(--f-mono);
+      font-size: 11px;
+      color: var(--f-ink-3);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding-top: 8px;
+      border-top: 1px solid var(--f-rule);
+    }
+    .status-warn { color: var(--f-warn); font-weight: 500; }
+    .status-acc { color: var(--f-accent); font-weight: 500; }
+
+    /* Library Rows */
+    .seg-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--f-rule);
+      margin-bottom: 8px;
+    }
+    .seg-group {
+      display: inline-flex;
+      background: var(--f-surface-2);
+      padding: 2px;
+      border-radius: 7px;
+      border: 1px solid var(--f-rule);
+    }
+    .seg-btn {
+      appearance: none;
+      border: none;
+      background: transparent;
+      color: var(--f-ink-2);
+      font-size: 11.5px;
+      padding: 4px 9px;
+      border-radius: 5px;
+      cursor: pointer;
+    }
+    .seg-btn.active {
+      background: var(--f-surface);
+      color: var(--f-ink);
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.06);
+    }
+    .lib-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 11px 6px;
+      border-bottom: 1px solid var(--f-rule);
+      cursor: pointer;
+      transition: background 0.12s;
+    }
+    .lib-row:hover { background: var(--f-bg); }
+    .lib-row-main { min-width: 0; flex: 1; }
+    .lib-title {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--f-ink);
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .lib-tldr {
+      font-size: 12.5px;
+      color: var(--f-ink-2);
+      margin: 2px 0 4px 13px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .lib-meta {
+      font-family: var(--f-mono);
+      font-size: 11px;
+      color: var(--f-ink-3);
+      margin-left: 13px;
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .topic-chip {
+      font-family: var(--f-sans);
+      font-size: 10.5px;
+      padding: 1px 7px;
+      border-radius: 999px;
+      background: var(--f-surface-2);
+      color: var(--f-ink-2);
+      border: 1px solid var(--f-rule);
+    }
+    .frame-thumb {
+      width: 80px;
+      height: 46px;
+      border-radius: 6px;
+      border: 1px solid var(--f-rule);
+      background: linear-gradient(135deg, var(--f-surface-2) 0%, var(--f-bg) 100%);
+      flex-shrink: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      font-family: var(--f-mono);
+      font-size: 9px;
+      color: var(--f-ink-3);
+      position: relative;
+      overflow: hidden;
+    }
+    .frame-thumb::after {
+      content: "08:58";
+      position: absolute;
+      right: 3px;
+      bottom: 2px;
+      font-size: 8.5px;
+      padding: 0 3px;
+      border-radius: 3px;
+      background: rgba(0,0,0,0.55);
+      color: #fff;
+    }
+
+    /* Editorial Article / Wiki Reader */
+    .article-wrap {
+      max-width: 560px;
+      margin: 0 auto;
+    }
+    .article-eyebrow {
+      font-family: var(--f-mono);
+      font-size: 11px;
+      color: var(--f-ink-3);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 6px;
+    }
+    .article-h1 {
+      font-family: var(--f-serif);
+      font-size: 25px;
+      font-weight: 700;
+      line-height: 1.25;
+      margin: 0 0 8px;
+      color: var(--f-ink);
+    }
+    .stale-line {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--f-warn);
+      padding: 6px 0 10px;
+      border-bottom: 1px solid var(--f-rule);
+      margin-bottom: 14px;
+    }
+    .stale-close {
+      background: none;
+      border: none;
+      color: var(--f-warn);
+      cursor: pointer;
+      font-size: 14px;
+      padding: 0 4px;
+      opacity: 0.75;
+    }
+    .stale-close:hover { opacity: 1; }
+    .conclusion-card {
+      background: var(--f-surface-2);
+      border-left: 3px solid var(--f-accent);
+      border-radius: 0 8px 8px 0;
+      padding: 14px 16px;
+      margin-bottom: 18px;
+    }
+    .conclusion-lead {
+      font-size: 14.5px;
+      font-weight: 600;
+      color: var(--f-ink);
+      margin: 0 0 8px;
+    }
+    .conclusion-card ul {
+      margin: 0 0 8px;
+      padding-left: 16px;
+      font-size: 13px;
+      color: var(--f-ink);
+    }
+    .conclusion-card li { margin: 3px 0; }
+    .conclusion-bound {
+      font-size: 12px;
+      color: var(--f-ink-2);
+      margin: 0;
+      padding-top: 6px;
+      border-top: 1px solid var(--f-rule);
+    }
+    .prose-h2 {
+      font-size: 15.5px;
+      font-weight: 650;
+      margin: 18px 0 6px;
+      color: var(--f-ink);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .prose-p {
+      font-size: 14px;
+      line-height: 1.8;
+      color: var(--f-ink);
+      margin: 0 0 11px;
+    }
+    .sup-fn {
+      font-family: var(--f-mono);
+      font-size: 10.5px;
+      color: var(--f-accent);
+      vertical-align: super;
+      cursor: pointer;
+      padding: 0 2px;
+      border-radius: 3px;
+      text-decoration: none;
+      font-weight: 600;
+    }
+    .sup-fn:hover { background: var(--f-accent-soft); }
+    .ts-chip {
+      font-family: var(--f-mono);
+      font-size: 11px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: var(--f-accent-soft);
+      color: var(--f-accent);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      border: none;
+    }
+    .ts-chip:hover { filter: brightness(0.95); }
+
+    /* Inline Keyframe Figure */
+    .figure-box {
+      margin: 12px 0;
+      border: 1px solid var(--f-rule);
+      border-radius: 8px;
+      overflow: hidden;
+      background: var(--f-bg);
+    }
+    .figure-canvas {
+      padding: 14px 16px;
+      background: var(--f-surface-2);
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      font-family: var(--f-mono);
+      font-size: 10.5px;
+    }
+    .fig-node {
+      background: var(--f-surface);
+      border: 1px solid var(--f-rule-2);
+      border-radius: 6px;
+      padding: 8px;
+      text-align: center;
+      color: var(--f-ink);
+    }
+    .fig-node span { display: block; font-size: 9.5px; color: var(--f-ink-3); margin-top: 2px; }
+    .figure-caption {
+      padding: 7px 12px;
+      font-size: 11.5px;
+      color: var(--f-ink-2);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      border-top: 1px solid var(--f-rule);
+    }
+
+    /* Reddit Consensus & Counter Box */
+    .consensus-bars {
+      display: inline-flex;
+      gap: 3px;
+      vertical-align: middle;
+      margin-left: 6px;
+    }
+    .cbar { width: 8px; height: 8px; border-radius: 2px; background: var(--f-rule-2); }
+    .cbar.on { background: var(--f-accent); }
+    .stance-weight-row {
+      display: grid;
+      grid-template-columns: 70px 1fr 34px;
+      align-items: center;
+      gap: 8px;
+      font-size: 11.5px;
+      margin: 5px 0;
+    }
+    .sw-track { height: 7px; border-radius: 99px; background: var(--f-surface-2); overflow: hidden; }
+    .sw-fill { height: 100%; background: var(--f-accent); border-radius: 99px; }
+    .quote-card {
+      border: 1px solid var(--f-rule);
+      border-radius: 8px;
+      padding: 10px 12px;
+      margin: 8px 0 12px;
+      background: var(--f-bg);
+      font-size: 12.5px;
+    }
+    .counter-box {
+      border-left: 3px solid var(--f-warn);
+      background: var(--f-warn-soft);
+      padding: 10px 14px;
+      border-radius: 0 8px 8px 0;
+      margin: 12px 0;
+      font-size: 13px;
+    }
+
+    /* Pull Quote for Article */
+    .pull-quote {
+      font-family: var(--f-serif);
+      font-size: 17px;
+      line-height: 1.6;
+      color: var(--f-ink);
+      padding: 12px 16px;
+      margin: 14px 0;
+      border-left: 2px solid var(--f-rule-2);
+    }
+
+    /* Snapshot Timeline */
+    .snap-row {
+      display: grid;
+      grid-template-columns: 64px 1fr;
+      gap: 10px;
+      padding: 6px 0;
+      border-bottom: 1px solid var(--f-rule);
+      font-size: 12.5px;
+    }
+    .snap-date { font-family: var(--f-mono); color: var(--f-ink-3); font-size: 11.5px; }
+
+    /* Stage Progress Bar (Inbox) */
+    .job-card {
+      border: 1px solid var(--f-rule);
+      border-radius: 8px;
+      padding: 12px 14px;
+      margin-bottom: 10px;
+      background: var(--f-bg);
+    }
+    .stages {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      font-family: var(--f-mono);
+      font-size: 11px;
+      margin: 7px 0;
+    }
+    .st-done { color: var(--f-ink-3); }
+    .st-warn { color: var(--f-warn); font-weight: 600; }
+    .st-live { color: var(--f-accent); font-weight: 600; }
+    .st-err { color: var(--f-danger); font-weight: 600; }
+
+    /* Right-side Peek Drawer Overlay */
+    .peek-drawer {
+      position: absolute;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      width: 310px;
+      max-width: 88%;
+      background: var(--f-surface);
+      border-left: 1px solid var(--f-rule-2);
+      box-shadow: var(--f-shadow-pop);
+      padding: 16px;
+      z-index: 20;
+      display: none;
+      flex-direction: column;
+      gap: 10px;
+      overflow-y: auto;
+    }
+    .peek-drawer.open { display: flex; }
+    .peek-highlight {
+      background: var(--f-accent-soft);
+      border-left: 2px solid var(--f-accent);
+      padding: 8px 10px;
+      border-radius: 0 6px 6px 0;
+      font-size: 12.5px;
+      line-height: 1.65;
+    }
+
+    /* Command Palette Modal (Cmd+K) */
+    .cmdk-backdrop {
+      position: absolute;
+      inset: 0;
+      background: rgba(15, 14, 12, 0.42);
+      display: none;
+      align-items: flex-start;
+      justify-content: center;
+      padding-top: 56px;
+      z-index: 30;
+    }
+    .cmdk-backdrop.open { display: flex; }
+    .cmdk-box {
+      width: 480px;
+      max-width: 92%;
+      background: var(--f-surface);
+      border: 1px solid var(--f-rule-2);
+      border-radius: 12px;
+      box-shadow: var(--f-shadow-pop);
+      overflow: hidden;
+    }
+    .cmdk-input {
+      width: 100%;
+      border: none;
+      border-bottom: 1px solid var(--f-rule);
+      padding: 12px 14px;
+      font-size: 13.5px;
+      background: transparent;
+      color: var(--f-ink);
+      outline: none;
+    }
+    .cmdk-item {
+      padding: 8px 14px;
+      font-size: 12.5px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      cursor: pointer;
+    }
+    .cmdk-item:hover { background: var(--f-surface-2); }
+
+    /* Chrome Extension Mini Popup Mock */
+    .ext-popup {
+      width: 300px;
+      margin: 8px auto;
+      background: var(--f-surface);
+      border: 1px solid var(--f-rule-2);
+      border-radius: 10px;
+      box-shadow: var(--f-shadow-pop);
+      padding: 14px;
+    }
+    .ext-chips { display: flex; flex-wrap: wrap; gap: 5px; margin: 8px 0; }
+    .ext-chip {
+      font-size: 11px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      border: 1px solid var(--f-rule-2);
+      background: var(--f-bg);
+      color: var(--f-ink-2);
+      cursor: pointer;
+    }
+    .ext-chip.picked {
+      background: var(--f-accent-soft);
+      border-color: var(--f-accent);
+      color: var(--f-accent);
+      font-weight: 600;
+    }
+
+    .reader-subtabs {
+      display: flex;
+      gap: 6px;
+      margin-bottom: 14px;
+      flex-wrap: wrap;
+    }
+  </style>
+</head>
+<body>
+  <div class="folio-app" id="folioApp" data-theme="dark">
+    <!-- Top Interactive Design Switcher -->
+    <div class="mockup-chrome">
+      <div class="chrome-left">
+        <span class="chrome-tag">Folio UI 高保真交互稿</span>
+        <button class="pill-btn active" data-theme-toggle="dark">☾ Graphite 暗色</button>
+        <button class="pill-btn" data-theme-toggle="light">☀ Paper 纸感亮色</button>
+      </div>
+      <div class="chrome-actions">
+        <button class="pill-btn" id="openCmdkBtn">⌘K 命令面板</button>
+        <button class="pill-btn" data-view="ext">🧩 Chrome 扩展弹窗</button>
+      </div>
+    </div>
+
+    <div class="app-layout">
+      <!-- Sidebar -->
+      <aside class="sidebar">
+        <div>
+          <div class="brand-row">
+            <span class="brand-logo">◐ Folio</span>
+            <button class="kbd-btn" id="sideCmdkBtn">⌘K</button>
+          </div>
+          <div class="nav-group">
+            <button class="nav-item" data-view="home"><span>⌂ 书房</span></button>
+            <button class="nav-item" data-view="library"><span>▤ 卡片库</span><span class="nav-count">148</span></button>
+            <button class="nav-item" data-view="inbox"><span>⇣ 采集队列</span><span class="nav-dot-live">2</span></button>
+          </div>
+
+          <div class="eyebrow">专题手册</div>
+          <div class="nav-group">
+            <button class="nav-item active" data-view="wiki"><span>Harness Engineering</span><span class="nav-count">10</span></button>
+            <button class="nav-item" data-view="reader"><span>单篇阅读器（4类）</span><span class="nav-count">4</span></button>
+            <button class="nav-item" data-jump="home"><span>大模型底层架构</span><span class="nav-count">6</span></button>
+            <button class="nav-item" data-jump="home"><span>本地 AI 部署优化</span><span class="nav-count">4</span></button>
+          </div>
+        </div>
+
+        <div style="border-top:1px solid var(--f-rule);padding-top:10px;display:flex;justify-content:space-between;align-items:center;font-size:11.5px;color:var(--f-ink-3);padding-left:6px;padding-right:6px;">
+          <span>Git · 已同步</span>
+          <span style="font-family:var(--f-mono)">v2.0</span>
+        </div>
+      </aside>
+
+      <!-- Main Stage -->
+      <main class="stage" id="stage"></main>
+    </div>
+
+    <!-- Peek Drawer (for Wiki superscript citations) -->
+    <div class="peek-drawer" id="peekDrawer">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <span class="article-eyebrow" style="margin:0"><span class="tdot video"></span> 引用溯源 · Peek</span>
+        <button class="pill-btn" id="closePeekBtn">关闭 Esc</button>
+      </div>
+      <div id="peekContent"></div>
+    </div>
+
+    <!-- Cmd+K Command Palette -->
+    <div class="cmdk-backdrop" id="cmdkModal">
+      <div class="cmdk-box">
+        <input class="cmdk-input" id="cmdkInput" value="上下文 笨区" placeholder="搜索专题、卡片、正文原句，或直接粘贴链接采集…" />
+        <div style="padding:6px 0;">
+          <div class="eyebrow" style="padding:4px 14px">专题手册</div>
+          <div class="cmdk-item" data-jump="wiki">
+            <span>▣ <strong>Harness Engineering</strong> · …约 60k 后收益递减即“笨区”…</span>
+            <span class="nav-count">↵</span>
+          </div>
+          <div class="eyebrow" style="padding:8px 14px 4px">正文命中（回车直跳原时刻）</div>
+          <div class="cmdk-item" data-jump="reader:video">
+            <span><span class="tdot video"></span> 「超过 40%（60k）即进入笨区，应用有意压缩…」</span>
+            <span class="ts-chip">▶ 06:12</span>
+          </div>
+          <div class="cmdk-item" data-jump="reader:reddit">
+            <span><span class="tdot reddit"></span> r/LocalLLaMA · 最强反方指出上下文压缩会丢失隐式约束</span>
+            <span class="nav-count">▲187</span>
+          </div>
+          <div class="eyebrow" style="padding:8px 14px 4px">快捷命令</div>
+          <div class="cmdk-item" data-jump="inbox">
+            <span>⇣ 采集剪贴板链接 <code>https://reddit.com/r/LocalLLaMA/...</code></span>
+            <span class="nav-count">⌘V</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const app = document.getElementById('folioApp');
+    const stage = document.getElementById('stage');
+    const peekDrawer = document.getElementById('peekDrawer');
+    const peekContent = document.getElementById('peekContent');
+    const cmdkModal = document.getElementById('cmdkModal');
+
+    let currentView = 'wiki';
+    let readerKind = 'video';
+    let staleDismissed = false;
+
+    const PEEK_DATA = {
+      '1': {
+        title: '【AI Engineer】利用 Harness Engineering 解决复杂问题',
+        meta: 'KrillinAI小林 · B站 · 2026-03-23 · 20:31',
+        ts: '06:12',
+        quote: '以 Claude Code 为例，约 168k tokens 窗口中预留自动压缩与输出后，约 40%（60k）处即出现收益递减，进入“笨区”（Dumb Zone）。解法是主动做有意压缩（Intentional Compaction）。',
+        frameLabel: '幻灯片关键帧：Dumb Zone 曲线与 RPI 压缩流'
+      },
+      '3': {
+        title: '为什么你的Agent总翻车？Harness Engineering全拆解',
+        meta: '唐国梁Tommy · B站 · 2026-03-29 · 22:36',
+        ts: '08:58',
+        quote: '每步成功率 95% 串联 20 步，端到端只剩 36%（失败率 64%）。Anthropic 三 Agent 与 DeepMind Aletheia 独立收敛到“生成与评估必须分离”。',
+        frameLabel: '架构关键帧：Planner / Generator / Evaluator 分离图'
+      }
+    };
+
+    function renderHome () {
+      return `
+        <div class="home-date">12 月 24 日 · 5 篇固定专题 · 148 张源卡片（118 张仅存资料柜）</div>
+        <div class="eyebrow" style="padding-left:0;margin-bottom:6px">专题手册 · 封面故事</div>
+        <div class="topic-shelf">
+          <div class="cover-card" data-view="wiki">
+            <div>
+              <div class="cover-eyebrow">HARNESS ENGINEERING</div>
+              <p class="cover-thesis">模型只是引擎，稳定交付取决于外围 Harness。</p>
+            </div>
+            <div class="cover-meta">
+              <span>10 来源 · 截至 2026-05</span>
+              <span class="status-warn">⏱ 快变 · 7月未更新</span>
+            </div>
+          </div>
+          <div class="cover-card" data-view="wiki">
+            <div>
+              <div class="cover-eyebrow">大模型底层架构与训练原理</div>
+              <p class="cover-thesis">成本主战场已转向系统工程：KV Cache、MoE 与通信重叠。</p>
+            </div>
+            <div class="cover-meta">
+              <span>6 来源 · 截至 2026-08</span>
+              <span style="color:var(--f-ok)">🌲 常青原理</span>
+            </div>
+          </div>
+          <div class="cover-card" data-view="reader">
+            <div>
+              <div class="cover-eyebrow">AI-CODING 与 AGENT 工具实践</div>
+              <p class="cover-thesis">瓶颈已从“会不会写”转为“是否立规矩、设验证闭环”。</p>
+            </div>
+            <div class="cover-meta">
+              <span>8 来源 · 截至 2026-04</span>
+              <span class="status-acc">● 1 张新卡待并入</span>
+            </div>
+          </div>
+          <div class="cover-card" data-view="wiki">
+            <div>
+              <div class="cover-eyebrow">本地 AI 部署与推理优化</div>
+              <p class="cover-thesis">MTP 投机解码 + TurboComb 让 4090 兼得 75 t/s 与 262k 上下文。</p>
+            </div>
+            <div class="cover-meta">
+              <span>4 来源 · 截至 2026-05</span>
+              <span class="status-warn">⏱ 快变</span>
+            </div>
+          </div>
+        </div>
+
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+          <span class="eyebrow" style="padding:0">最近进入资料柜</span>
+          <button class="pill-btn" data-view="library">全部 148 张 →</button>
+        </div>
+        ${renderLibRow('video', '最近爆火的 Harness Engineering 到底是啥？一期讲透！', '提出六层运行系统架构，不改模型仅改任务拆解与恢复将成功率从 70% 拉到 95%。', 'code秘密花园 · B站 · 18:30 · 04-02', 'Harness Engineering', true)}
+        ${renderLibRow('reddit', 'Is Harness Engineering just a rebrand of old software engineering?', '多数高赞认为理念源自传统工程，但“把验证闭环机械化给 LLM 自检”带来质变。', 'r/LocalLLaMA · 214 评论 · ▲1.2k · 05-11', '未归类', false)}
+        ${renderLibRow('thread', '14-post thread: Why we deleted 80% of our agent tools and accuracy jumped', '拆解“工具越多模型越笨”的实证曲线，给足 bash + 3 个核心原语反超重型 MCP 套件。', '@vercel_eng · 14 条 · 05-20', 'Harness Engineering', false)}
+      `;
+    }
+
+    function renderLibRow (type, title, tldr, meta, chip, hasThumb) {
+      const target = 'reader:' + type;
+      return `
+        <div class="lib-row" data-jump="${target}">
+          <div class="lib-row-main">
+            <div class="lib-title"><span class="tdot ${type}"></span><span>${title}</span></div>
+            <div class="lib-tldr">${tldr}</div>
+            <div class="lib-meta">
+              <span>${meta}</span>
+              <span class="topic-chip">${chip}</span>
+            </div>
+          </div>
+          ${hasThumb ? '<div class="frame-thumb">PPT 关键帧</div>' : ''}
+        </div>
+      `;
+    }
+
+    function renderWiki () {
+      const stale = staleDismissed ? '' : `
+        <div class="stale-line">
+          <span>⏱ 快变领域：最新来源 2026-05-24（距今约 7 个月），工具版本与参数可能已变化</span>
+          <button class="stale-close" id="dismissStaleMock" title="关闭提醒">×</button>
+        </div>`;
+      return `
+        <div class="article-wrap">
+          <div class="article-eyebrow">
+            <span>专题手册 · 10 来源 · 来源覆盖 2026-03 ~ 2026-05</span>
+          </div>
+          <h1 class="article-h1">Harness Engineering</h1>
+          ${stale}
+
+          <div class="conclusion-card">
+            <p class="conclusion-lead">模型只是引擎，稳定交付取决于外围 Harness。</p>
+            <ul>
+              <li>上下文过半即入“笨区”，用有意压缩 + RPI 把窗口锁在智能区。</li>
+              <li>子 Agent 只用来隔离上下文，不做角色扮演。</li>
+              <li>生成与评估必须分离，失败先自愈 3–4 轮再人工兜底。</li>
+            </ul>
+            <p class="conclusion-bound"><strong>失效边界：</strong>模型跃升会吸收部分机制，厂商案例缺独立复现。</p>
+          </div>
+
+          <div class="prose-h2">一、上下文预算与验证闭环 <span style="font-size:11px;font-weight:400;color:var(--f-ink-3)">点击蓝色上标 ¹ ³ 体验右侧 Peek 溯源</span></div>
+          <p class="prose-p">
+            窗口是稀缺资源。以 Claude Code 为例约 168k tokens，扣除预留压缩与输出后，约 40%（60k）后即出现收益递减，进入“笨区”<a class="sup-fn" data-peek="1">¹</a>。有效对策是主动做有意压缩，把检索与编辑历史压成含确切行号的进度文件交给下一实例。
+          </p>
+          <p class="prose-p">
+            长链路下的级联失败是引入 Harness 的直接动机：单步 95% 成功率串联 20 步，端到端仅剩 36%（失败率 64%）。模型自评存在系统性乐观偏差，因此 Anthropic 与 DeepMind 独立收敛到了“生成与评估分离”的同一范式<a class="sup-fn" data-peek="3">³</a>。
+          </p>
+
+          <div class="prose-h2">截至 2026-05 方案快照</div>
+          <div class="snap-row">
+            <span class="snap-date">2026-05</span>
+            <span>AHA 自动化演化框架在 Terminal-Bench 2 达 77.0% Pass@1，反超 Codex 71.9%<a class="sup-fn" data-peek="3">³</a></span>
+          </div>
+          <div class="snap-row">
+            <span class="snap-date">2026-05</span>
+            <span>Claude Code Workflow 支持 JS 脚本级多 Agent 编排与 6 种拓扑，无需纯自然语言硬撑<a class="sup-fn" data-peek="1">¹</a></span>
+          </div>
+          <div class="snap-row" style="border-bottom:none">
+            <span class="snap-date">2026-04</span>
+            <span>五大 SDD 框架累计 421K stars，浏览器验证底层仍受制于 Playwright Flaky 问题</span>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderLibrary () {
+      return `
+        <div class="seg-bar">
+          <div class="seg-group">
+            <button class="seg-btn active">全部 148</button>
+            <button class="seg-btn">视频 135</button>
+            <button class="seg-btn">Reddit 6</button>
+            <button class="seg-btn">推文串 4</button>
+            <button class="seg-btn">长文 3</button>
+          </div>
+          <span style="font-size:11.5px;color:var(--f-ink-3)">无标题党封面墙 · 仅保留 96px 精选关键帧</span>
+        </div>
+        ${renderLibRow('video', '最近爆火的 Harness Engineering 到底是啥？一期讲透！', '提出六层运行系统架构，不改模型仅改任务拆解与恢复将成功率从 70% 拉到 95%。', 'code秘密花园 · B站 · 18:30 · 04-02', 'Harness Engineering', true)}
+        ${renderLibRow('reddit', 'Is Harness Engineering just a rebrand of old software engineering?', '主流共识：概念新、实践旧；最强反方指出机械化自检闭环改变了软件工程经济性。', 'r/LocalLLaMA · 214 评论 · ▲1.2k · 05-11', '未归类', false)}
+        ${renderLibRow('thread', '14-post thread: Why we deleted 80% of our agent tools and accuracy jumped', '拆解工具过多稀释注意力的实证，单 bash + 3 原语在真实仓库任务中显著胜出。', '@vercel_eng · 14 条 · 05-20', 'Harness Engineering', false)}
+        ${renderLibRow('article', 'The Harness Is the Product — Why Agent Runtimes Eat Models', '深度拆解模型商品化趋势：护城河正从参数规模迁向运行时状态机与评估闭环。', 'Stratechery · 12 分钟 · 05-02', '未归类', false)}
+        ${renderLibRow('video', 'DeepSeek 为什么这么便宜之 KV Cache【斯坦福 CS336】', 'Gemma 2 27B 单 Token 占 0.7MB，MLA 低秩压缩省 93% 显存撑起 API 极致定价。', '苍痕Luca · B站 · 04:30 · 06-01', '大模型底层架构', true)}
+      `;
+    }
+
+    function renderReader () {
+      const subtabs = `
+        <div class="reader-subtabs">
+          <button class="pill-btn ${readerKind === 'video' ? 'active' : ''}" data-kind="video"><span class="tdot video"></span> 视频阅读器</button>
+          <button class="pill-btn ${readerKind === 'reddit' ? 'active' : ''}" data-kind="reddit"><span class="tdot reddit"></span> Reddit 讨论阅读器</button>
+          <button class="pill-btn ${readerKind === 'thread' ? 'active' : ''}" data-kind="thread"><span class="tdot thread"></span> X Thread 阅读器</button>
+          <button class="pill-btn ${readerKind === 'article' ? 'active' : ''}" data-kind="article"><span class="tdot article"></span> 长文阅读器</button>
+        </div>`;
+
+      if (readerKind === 'video') {
+        return subtabs + `
+          <div class="article-wrap">
+            <div class="article-eyebrow"><span class="tdot video"></span> B站视频 · code秘密花园 · 2026-04-02 · 18:30 · 已删原 MP4（仅留 6.2 MB 精选帧）</div>
+            <h1 class="article-h1">最近爆火的 Harness Engineering 到底是啥？</h1>
+            <div class="conclusion-card">
+              <p class="conclusion-lead">同一基础模型与提示词下，仅改造外围运行系统即可将 Agent 任务成功率从 70% 提升至 95%+。</p>
+            </div>
+            <div class="prose-h2">六层运行系统架构 <button class="ts-chip">▶ 08:58</button></div>
+            <p class="prose-p">
+              当模型从单轮问答进入长链路执行，系统必须管住上下文边界、工具反馈筛选、执行轨道、三类状态隔离，以及最容易被忽视的独立评估与失败回滚机制 <button class="ts-chip">▶ 11:16</button>。
+            </p>
+            <div class="figure-box">
+              <div class="figure-canvas">
+                <div class="fig-node">① 上下文管理<span>按需分层披露</span></div>
+                <div class="fig-node">② 工具系统<span>筛选回馈结果</span></div>
+                <div class="fig-node">③ 执行编排<span>确定性轨道</span></div>
+                <div class="fig-node">④ 记忆与状态<span>三类状态隔离</span></div>
+                <div class="fig-node">⑤ 评估与观测<span>独立 QA 验证</span></div>
+                <div class="fig-node">⑥ 约束与恢复<span>失败自愈回滚</span></div>
+              </div>
+              <div class="figure-caption">
+                <span><button class="ts-chip">▶ 08:58</button> 精选关键帧（1920p WebP · 自动剔除纯人像废帧）：Harness 六层架构图</span>
+                <span style="color:var(--f-accent);cursor:pointer">灯箱放大 ↗</span>
+              </div>
+            </div>
+          </div>`;
+      }
+
+      if (readerKind === 'reddit') {
+        return subtabs + `
+          <div class="article-wrap">
+            <div class="article-eyebrow"><span class="tdot reddit"></span> Reddit · r/LocalLLaMA · 214 评论（纳入 41 条）· ▲1.2k · 浏览器登录态直采</div>
+            <h1 class="article-h1">Is Harness Engineering just a rebrand?</h1>
+            <div class="conclusion-card">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-size:11.5px;color:var(--f-ink-2)">
+                <span>讨论结论</span>
+                <span>共识度：多数 <span class="consensus-bars"><span class="cbar on"></span><span class="cbar on"></span><span class="cbar on"></span><span class="cbar"></span></span></span>
+              </div>
+              <p class="conclusion-lead" style="margin:0">多数高赞认为核心理念来自传统工程，但“为概率型模型构建机械自检闭环”确有独特新挑战。</p>
+            </div>
+            <div style="margin-bottom:12px;">
+              <div class="eyebrow" style="padding:0 0 4px">阵营权重（代码按评论 Score 自动计算，非模型编造）</div>
+              <div class="stance-weight-row"><span>概念新实践旧</span><div class="sw-track"><div class="sw-fill" style="width:58%"></div></div><span class="nav-count">58%</span></div>
+              <div class="stance-weight-row"><span>独立新学科</span><div class="sw-track"><div class="sw-fill" style="width:27%"></div></div><span class="nav-count">27%</span></div>
+              <div class="stance-weight-row"><span>观望/中立</span><div class="sw-track"><div class="sw-fill" style="width:15%"></div></div><span class="nav-count">15%</span></div>
+            </div>
+            <div class="quote-card">
+              <div style="font-family:var(--f-mono);font-size:11px;color:var(--f-ink-3);margin-bottom:4px">u/ml_infra_vet · ▲412 · ↗ 原评论</div>
+              <div>“We were building state machines and retry loops in 2023—what actually changed is LLMs can now read their own Playwright failures and self-heal.”</div>
+              <div style="color:var(--f-ink-2);margin-top:4px;font-size:12px">译：2023 年大家就在写状态机和重试循环，真正变化的是现在模型能读懂 Playwright 报错并自我修复。</div>
+            </div>
+            <div class="counter-box">
+              <strong>最强反方（u/skeptic_dev · ▲187）</strong>：如果每代新模型都会吃掉一半外围脚手架，花三个月写重型 Harness 反而是负资产——只应保留“可撕裂”的薄约束层。
+            </div>
+          </div>`;
+      }
+
+      if (readerKind === 'thread') {
+        return subtabs + `
+          <div class="article-wrap">
+            <div class="article-eyebrow"><span class="tdot thread"></span> X Thread · @vercel_eng · 14 条 · 2026-05-20 · 论证链重组</div>
+            <h1 class="article-h1">Why we deleted 80% of our agent tools</h1>
+            <div class="conclusion-card">
+              <p class="conclusion-lead">工具定义过多会直接挤占上下文并诱发乱调；删掉 80% 专用工具后，任务通过率反而上升。</p>
+            </div>
+            <div class="prose-h2">1. 工具膨胀如何拖垮注意力 <span class="topic-chip">原文 1–4 ▾</span></div>
+            <p class="prose-p">团队最初接入了 24 个细粒度 MCP 工具，仅 Schema 定义就吃掉近 18k tokens，模型在相似工具间频繁犹疑甚至编造参数。</p>
+            <div class="prose-h2">2. 极简原语 + 硬约束反超 <span class="topic-chip">原文 5–11 ▾</span></div>
+            <p class="prose-p">收缩为只读检索、文件编辑和受限终端三个原语后，配合确定性 Linter 返回修复建议，端到端完成率提升 <span style="color:var(--f-warn);font-size:12px">（作者自述：+16%）</span>。</p>
+          </div>`;
+      }
+
+      return subtabs + `
+        <div class="article-wrap">
+          <div class="article-eyebrow"><span class="tdot article"></span> 技术长文 · Stratechery · 2026-05-02 · 原文约 12 分钟 · Readability 抽取</div>
+          <h1 class="article-h1">The Harness Is the Product</h1>
+          <div class="conclusion-card">
+            <p class="conclusion-lead">当基础模型趋向商品化，真正形成产品壁垒的是上下文编排、状态持久化与环境验证闭环。</p>
+          </div>
+          <div class="pull-quote">
+            “Models are becoming engines; the harness is the steering wheel, the brakes, and the guardrail that keeps the car on the highway.”
+            <div style="font-family:var(--f-sans);font-size:12.5px;color:var(--f-ink-2);margin-top:6px">译：模型正在变成引擎；Harness 才是方向盘、刹车与护栏。 <span class="ts-chip">¶12 · 逐字核验 ✓</span></div>
+          </div>
+          <div class="prose-p">文章通过对比三家前沿实验室在 2025–2026 年的工程转向指出，产品体验差异的 70% 已来自外围工具描述、错误恢复与人类介入节点的设计 <span class="ts-chip">¶18</span>。</div>
+        </div>`;
+    }
+
+    function renderInbox () {
+      return `
+        <div class="article-wrap">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
+            <h1 class="article-h1" style="margin:0;font-size:20px">采集队列</h1>
+            <button class="pill-btn" id="inboxCmdkBtn">+ 粘贴链接采集 ⌘V</button>
+          </div>
+
+          <div class="eyebrow" style="padding-left:0">进行中 · 2</div>
+          <div class="job-card">
+            <div class="lib-title"><span class="tdot video"></span> <span>【CS336】DeepSeek MLA 与 KV Cache 工程实战</span></div>
+            <div class="stages">
+              <span class="st-done">扩展元数据 ✓</span> →
+              <span class="st-warn">平台字幕空 ⚠</span> →
+              <span class="st-live">Whisper 转写 ◌ 68%</span> →
+              <span class="st-done">关键帧 ○</span> →
+              <span class="st-done">1M 总结 ○</span> →
+              <span class="st-done">Wiki 增量 ○</span>
+            </div>
+            <div style="font-size:11.5px;color:var(--f-warn)">⚠ 浏览器登录态未检测到 CC/AI 字幕，已自动回退本地 faster-whisper，预计还需 90 秒</div>
+          </div>
+
+          <div class="job-card">
+            <div class="lib-title"><span class="tdot reddit"></span> <span>r/LocalLLaMA · Qwen4 vs DeepSeek V4.1 实测对比</span></div>
+            <div class="stages">
+              <span class="st-done">DOM 评论树(186条) ✓</span> →
+              <span class="st-live">1M 阵营提炼 ◌</span> →
+              <span class="st-done">卡片发布 ○</span>
+            </div>
+          </div>
+
+          <div class="eyebrow" style="padding-left:0">需补采 / 失败 · 1</div>
+          <div class="job-card">
+            <div class="lib-title"><span class="tdot article"></span> <span>The Information · Paid AI Deep Dive</span></div>
+            <div style="font-size:12px;color:var(--f-danger);margin:6px 0">✕ 正文抽取不足（付费墙仅获得 280 字），已中止总结防止脑补</div>
+            <div style="display:flex;gap:6px">
+              <button class="pill-btn">用 Chrome 扩展登录态补采</button>
+              <button class="pill-btn">重试</button>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    function renderExt () {
+      return `
+        <div class="article-wrap" style="text-align:center">
+          <div class="eyebrow">Chrome Extension · 点一下即存好（4 秒无操作自动收起）</div>
+          <div class="ext-popup" style="text-align:left">
+            <div class="article-eyebrow" style="margin-bottom:4px"><span class="tdot video"></span> B站视频 · 18:30 · 已直取登录态字幕 ✓</div>
+            <div style="font-weight:600;font-size:13.5px;line-height:1.4;margin-bottom:6px">最近爆火的 Harness Engineering 到底是啥？一期讲透！</div>
+            <div style="font-size:12px;color:var(--f-accent);margin-bottom:10px">✓ 已加入队列 · 关键帧筛选中 ◌（无需等待）</div>
+            <div style="border-top:1px solid var(--f-rule);padding-top:8px;">
+              <div style="font-size:11px;color:var(--f-ink-3)">归入专题（可选，不选则按默认自动路由）</div>
+              <div class="ext-chips">
+                <button class="ext-chip picked" data-ext-chip>Harness Engineering</button>
+                <button class="ext-chip" data-ext-chip>AI Coding 与工具</button>
+                <button class="ext-chip" data-ext-chip>大模型底层架构</button>
+                <button class="ext-chip" data-ext-chip>本地部署优化</button>
+              </div>
+            </div>
+            <div style="border-top:1px solid var(--f-rule);padding-top:8px;margin-top:6px;display:flex;justify-content:space-between;font-size:12px;">
+              <a href="#" data-view="wiki" style="color:var(--f-accent);text-decoration:none;font-weight:500">在 Folio 工作台打开 ↗</a>
+              <span style="color:var(--f-ink-3);cursor:pointer">撤销</span>
+            </div>
+          </div>
+          <p style="font-size:12px;color:var(--f-ink-3);margin-top:12px">快捷键 <code>Alt+Shift+S</code> 零弹窗静默保存，仅通过图标角标反馈状态（… / ✓ / ! / ×）</p>
+        </div>
+      `;
+    }
+
+    function openPeek (id) {
+      const p = PEEK_DATA[id] || PEEK_DATA['1'];
+      peekContent.innerHTML = `
+        <div style="font-weight:600;font-size:14px;line-height:1.4">${p.title}</div>
+        <div style="font-family:var(--f-mono);font-size:11px;color:var(--f-ink-3)">${p.meta}</div>
+        <div class="eyebrow" style="padding:4px 0 0">被引用的精准证据片段</div>
+        <div class="peek-highlight">
+          <div style="margin-bottom:4px"><button class="ts-chip">▶ ${p.ts}</button></div>
+          ${p.quote}
+        </div>
+        <div class="figure-box" style="margin:4px 0">
+          <div style="padding:18px 12px;text-align:center;background:var(--f-surface-2);font-size:11.5px;color:var(--f-ink-2)">🖼 ${p.frameLabel}</div>
+        </div>
+        <div style="display:flex;gap:6px;margin-top:4px;">
+          <button class="pill-btn active" data-jump="reader:video">打开全文卡片 ↗</button>
+          <button class="pill-btn">跳转 B站 ${p.ts} ↗</button>
+        </div>
+      `;
+      peekDrawer.classList.add('open');
+    }
+
+    function render () {
+      document.querySelectorAll('.nav-item[data-view]').forEach(btn => {
+        btn.classList.toggle('active', btn.getAttribute('data-view') === currentView);
+      });
+      if (currentView === 'home') stage.innerHTML = renderHome();
+      else if (currentView === 'wiki') stage.innerHTML = renderWiki();
+      else if (currentView === 'library') stage.innerHTML = renderLibrary();
+      else if (currentView === 'reader') stage.innerHTML = renderReader();
+      else if (currentView === 'inbox') stage.innerHTML = renderInbox();
+      else if (currentView === 'ext') stage.innerHTML = renderExt();
+    }
+
+    document.addEventListener('click', (e) => {
+      const themeBtn = e.target.closest('[data-theme-toggle]');
+      if (themeBtn) {
+        const mode = themeBtn.getAttribute('data-theme-toggle');
+        app.setAttribute('data-theme', mode);
+        document.querySelectorAll('[data-theme-toggle]').forEach(b => b.classList.toggle('active', b === themeBtn));
+        return;
+      }
+      if (e.target.id === 'openCmdkBtn' || e.target.id === 'sideCmdkBtn' || e.target.id === 'inboxCmdkBtn') {
+        cmdkModal.classList.add('open');
+        return;
+      }
+      if (e.target === cmdkModal) {
+        cmdkModal.classList.remove('open');
+        return;
+      }
+      if (e.target.id === 'closePeekBtn') {
+        peekDrawer.classList.remove('open');
+        return;
+      }
+      if (e.target.id === 'dismissStaleMock') {
+        staleDismissed = true;
+        render();
+        return;
+      }
+      const extChip = e.target.closest('[data-ext-chip]');
+      if (extChip) {
+        extChip.classList.toggle('picked');
+        return;
+      }
+      const peekEl = e.target.closest('[data-peek]');
+      if (peekEl) {
+        e.preventDefault();
+        openPeek(peekEl.getAttribute('data-peek'));
+        return;
+      }
+      const kindBtn = e.target.closest('[data-kind]');
+      if (kindBtn) {
+        readerKind = kindBtn.getAttribute('data-kind');
+        currentView = 'reader';
+        render();
+        return;
+      }
+      const jumpEl = e.target.closest('[data-jump]');
+      if (jumpEl) {
+        cmdkModal.classList.remove('open');
+        peekDrawer.classList.remove('open');
+        const val = jumpEl.getAttribute('data-jump');
+        if (val.startsWith('reader:')) {
+          readerKind = val.split(':')[1];
+          currentView = 'reader';
+        } else {
+          currentView = val;
+        }
+        render();
+        return;
+      }
+      const viewEl = e.target.closest('[data-view]');
+      if (viewEl) {
+        e.preventDefault();
+        peekDrawer.classList.remove('open');
+        currentView = viewEl.getAttribute('data-view');
+        render();
+      }
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        cmdkModal.classList.toggle('open');
+      } else if (e.key === 'Escape') {
+        cmdkModal.classList.remove('open');
+        peekDrawer.classList.remove('open');
+      }
+    });
+
+    render();
+  </script>
+</body>
+</html>
