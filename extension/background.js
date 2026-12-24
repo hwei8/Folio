@@ -66,6 +66,26 @@ async function captureTab (tab, pinTopic = '') {
   if (!payload || !payload.url) {
     payload = { url: tab.url, metadata: { title: tab.title || '' } }
   }
+  // If page CORS blocked subtitle JSON fetch on *.hdslb.com, fetch it cleanly from the extension service worker
+  if (payload._pendingSubtitleUrl) {
+    try {
+      const sResp = await fetch(payload._pendingSubtitleUrl)
+      const sJson = await sResp.json()
+      const segments = (sJson.body || []).map((item, idx) => ({
+        id: `T${String(idx + 1).padStart(4, '0')}`,
+        startMs: Math.round((Number(item.from) || 0) * 1000),
+        endMs: Math.round((Number(item.to) || 0) * 1000),
+        text: String(item.content || '').replace(/\s+/g, ' ').trim()
+      })).filter(s => s.text)
+      if (segments.length > 0) {
+        payload.video = payload.video || {}
+        payload.video.transcript = { language: 'zh', origin: payload._subtitleOrigin || 'automatic', segments }
+        payload.coverage = { ...(payload.coverage || {}), transcript: 'complete' }
+      }
+    } catch {}
+    delete payload._pendingSubtitleUrl
+    delete payload._subtitleOrigin
+  }
   if (pinTopic) payload.pinTopic = pinTopic
 
   const headers = { 'Content-Type': 'application/json' }

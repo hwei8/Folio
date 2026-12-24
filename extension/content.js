@@ -14,7 +14,82 @@
     return el ? cleanText(el.getAttribute('content') || el.textContent || '') : ''
   }
 
-  // ── 1. Bilibili Video Adapter (logged-in metadata + CC/AI subtitles!) ───
+  // ── Pure-JS MD5 + Bilibili WBI Signer (required by /x/player/wbi/v2) ────
+  function md5 (str) {
+    const bytes = new TextEncoder().encode(str)
+    const n = bytes.length
+    const wordCount = (((n + 8) >> 6) + 1) * 16
+    const words = new Uint32Array(wordCount)
+    for (let i = 0; i < n; i++) words[i >> 2] |= bytes[i] << ((i % 4) * 8)
+    words[n >> 2] |= 0x80 << ((n % 4) * 8)
+    words[wordCount - 2] = (n * 8) >>> 0
+    words[wordCount - 1] = Math.floor((n * 8) / 0x100000000)
+
+    const S = [
+      7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+      5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+      4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+      6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21
+    ]
+    const K = new Uint32Array(64)
+    for (let i = 0; i < 64; i++) K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 0x100000000) >>> 0
+
+    let a0 = 0x67452301; let b0 = 0xefcdab89; let c0 = 0x98badcfe; let d0 = 0x10325476
+    for (let i = 0; i < wordCount; i += 16) {
+      let A = a0; let B = b0; let C = c0; let D = d0
+      for (let j = 0; j < 64; j++) {
+        let F, g
+        if (j < 16) { F = (B & C) | (~B & D); g = j }
+        else if (j < 32) { F = (D & B) | (~D & C); g = (5 * j + 1) % 16 }
+        else if (j < 48) { F = B ^ C ^ D; g = (3 * j + 5) % 16 }
+        else { F = C ^ (B | ~D); g = (7 * j) % 16 }
+        const tmp = D
+        D = C
+        C = B
+        const sum = (A + F + K[j] + words[i + g]) >>> 0
+        B = (B + ((sum << S[j]) | (sum >>> (32 - S[j])))) >>> 0
+        A = tmp
+      }
+      a0 = (a0 + A) >>> 0; b0 = (b0 + B) >>> 0; c0 = (c0 + C) >>> 0; d0 = (d0 + D) >>> 0
+    }
+    return [a0, b0, c0, d0].map(w => {
+      let hex = ''
+      for (let k = 0; k < 4; k++) hex += ((w >>> (k * 8)) & 0xff).toString(16).padStart(2, '0')
+      return hex
+    }).join('')
+  }
+
+  const MIXIN_KEY_ENC_TAB = [
+    46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35,
+    27, 43, 5, 49, 33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13,
+    37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4,
+    22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52
+  ]
+
+  async function getWbiMixinKey () {
+    const resp = await fetch('https://api.bilibili.com/x/web-interface/nav', { credentials: 'include' })
+    const nav = await resp.json()
+    const imgUrl = nav?.data?.wbi_img?.img_url || ''
+    const subUrl = nav?.data?.wbi_img?.sub_url || ''
+    const imgKey = imgUrl.slice(imgUrl.lastIndexOf('/') + 1, imgUrl.lastIndexOf('.'))
+    const subKey = subUrl.slice(subUrl.lastIndexOf('/') + 1, subUrl.lastIndexOf('.'))
+    if (!imgKey || !subKey) return ''
+    const raw = imgKey + subKey
+    return MIXIN_KEY_ENC_TAB.map(i => raw[i] || '').join('').slice(0, 32)
+  }
+
+  function signWbiParams (params, mixinKey) {
+    const wts = Math.floor(Date.now() / 1000)
+    const all = { ...params, wts }
+    const query = Object.keys(all).sort().map(k => {
+      const v = String(all[k]).replace(/[!'()*]/g, '')
+      return `${encodeURIComponent(k)}=${encodeURIComponent(v)}`
+    }).join('&')
+    const wRid = md5(query + mixinKey)
+    return `${query}&w_rid=${wRid}`
+  }
+
+  // ── 1. Bilibili Video Adapter (logged-in WBI-signed metadata + CC/AI subtitles!) ───
   async function captureBilibili () {
     const bvMatch = url.match(/(BV[0-9A-Za-z]+)/)
     const bvid = bvMatch ? bvMatch[1] : ''
@@ -26,7 +101,9 @@
     let description = cleanText(document.querySelector('.basic-desc-info, .desc-info-text')?.textContent) || ''
     let publishedAt = ''
     let durationMs = 0
+    let aid = ''
     let cid = ''
+    let upMid = ''
     let tags = [...document.querySelectorAll('.tag-link, .video-tag-container a')].map(a => cleanText(a.textContent)).filter(Boolean).slice(0, 10)
     let segments = []
     let subtitleOrigin = 'automatic'
@@ -34,13 +111,16 @@
     if (bvid) {
       try {
         const viewResp = await fetch(`https://api.bilibili.com/x/web-interface/view?bvid=${bvid}`, { credentials: 'include' })
-        const viewData = (await viewResp.json())?.data
+        const viewJson = await viewResp.json()
+        const viewData = viewJson?.data
         if (viewData) {
           title = viewData.title || title
           author = viewData.owner?.name || author
+          upMid = String(viewData.owner?.mid || '')
           description = viewData.desc || description
           if (viewData.pubdate) publishedAt = new Date(viewData.pubdate * 1000).toISOString().slice(0, 10)
           durationMs = (Number(viewData.duration) || 0) * 1000
+          aid = String(viewData.aid || '')
           const pageObj = (viewData.pages || [])[pParam - 1] || (viewData.pages || [])[0]
           cid = String(pageObj?.cid || viewData.cid || '')
           if (pageObj?.duration) durationMs = Number(pageObj.duration) * 1000
@@ -50,14 +130,40 @@
       }
 
       if (cid) {
-        try {
-          const plResp = await fetch(`https://api.bilibili.com/x/player/wbi/v2?bvid=${bvid}&cid=${cid}`, { credentials: 'include' })
-          const plData = (await plResp.json())?.data
-          const subList = plData?.subtitle?.subtitles || []
-          const chosen = subList.find(s => /^zh/i.test(s.lan)) || subList.find(s => /^ai-zh/i.test(s.lan)) || subList[0]
-          if (chosen?.subtitle_url) {
-            subtitleOrigin = /ai/i.test(chosen.lan || '') ? 'automatic' : 'manual'
-            const subUrl = chosen.subtitle_url.startsWith('//') ? `https:${chosen.subtitle_url}` : chosen.subtitle_url
+        let mixinKey = ''
+        try { mixinKey = await getWbiMixinKey() } catch {}
+
+        // Try WBI-signed /x/player/wbi/v2 first, then unsigned /x/player/v2 fallback
+        let subList = []
+        let playerCode = null
+        const endpoints = []
+        if (mixinKey) {
+          const qs = signWbiParams({ bvid, cid, ...(aid ? { aid } : {}) }, mixinKey)
+          endpoints.push(`https://api.bilibili.com/x/player/wbi/v2?${qs}`)
+        }
+        endpoints.push(`https://api.bilibili.com/x/player/v2?bvid=${bvid}&cid=${cid}`)
+
+        for (const ep of endpoints) {
+          try {
+            const plResp = await fetch(ep, { credentials: 'include' })
+            const plJson = await plResp.json()
+            playerCode = plJson?.code
+            const list = plJson?.data?.subtitle?.subtitles || []
+            if (list.length > 0) {
+              subList = list
+              break
+            }
+          } catch {}
+        }
+
+        const chosen = subList.find(s => /^zh/i.test(s.lan) && !/ai/i.test(s.lan))
+          || subList.find(s => /zh/i.test(s.lan))
+          || subList[0]
+
+        if (chosen?.subtitle_url) {
+          subtitleOrigin = /ai/i.test(chosen.lan || '') ? 'automatic' : 'manual'
+          const subUrl = chosen.subtitle_url.startsWith('//') ? `https:${chosen.subtitle_url}` : chosen.subtitle_url
+          try {
             const subResp = await fetch(subUrl)
             const subJson = await subResp.json()
             segments = (subJson.body || []).map((item, idx) => ({
@@ -66,9 +172,51 @@
               endMs: Math.round((Number(item.to) || 0) * 1000),
               text: cleanText(item.content)
             })).filter(s => s.text)
+          } catch {
+            // Hand off subtitle URL to background service worker (which has host_permissions for *.hdslb.com)
+            return {
+              schemaVersion: 1,
+              kind: 'video',
+              platform: 'bilibili',
+              url,
+              externalId: bvid || undefined,
+              _pendingSubtitleUrl: subUrl,
+              _subtitleOrigin: subtitleOrigin,
+              metadata: { title, author, publishedAt, description, durationMs, tags },
+              video: { part: { index: pParam, cid: cid || undefined } },
+              coverage: { transcript: 'missing', warnings }
+            }
           }
-        } catch {
-          warnings.push('浏览器登录态字幕接口未返回轨道，将由服务端兜底')
+        } else if (mixinKey && upMid) {
+          // Fallback: Bilibili AI Video Conclusion outline (for videos that have AI outline even without subtitle track)
+          try {
+            const cqs = signWbiParams({ bvid, cid, up_mid: upMid }, mixinKey)
+            const cResp = await fetch(`https://api.bilibili.com/x/web-interface/view/conclusion/get?${cqs}`, { credentials: 'include' })
+            const cJson = await cResp.json()
+            const modelRes = cJson?.data?.model_result
+            if (modelRes?.summary || (modelRes?.outline && modelRes.outline.length > 0)) {
+              const outSegs = []
+              let idx = 1
+              if (modelRes.summary) {
+                outSegs.push({ id: `T${String(idx++).padStart(4, '0')}`, startMs: 0, endMs: 5000, text: `[B站AI总览] ${cleanText(modelRes.summary)}` })
+              }
+              for (const sec of modelRes.outline || []) {
+                const startMs = Math.round((Number(sec.timestamp) || 0) * 1000)
+                const parts = (sec.part_outline || []).map(p => cleanText(p.content)).filter(Boolean).join('；')
+                const line = `${cleanText(sec.title)}：${parts}`.trim()
+                if (line) outSegs.push({ id: `T${String(idx++).padStart(4, '0')}`, startMs, endMs: startMs + 10000, text: line })
+              }
+              if (outSegs.length > 0) {
+                segments = outSegs
+                subtitleOrigin = 'automatic'
+                warnings.push('原视频无 CC/AI 逐句字幕，已回退采用 B站官方 AI 章节大纲')
+              }
+            }
+          } catch {}
+        }
+
+        if (segments.length === 0) {
+          warnings.push(`B站字幕接口返回 0 条字幕（code=${playerCode}，该视频可能尚未生成 AI 字幕）`)
         }
       }
     }
