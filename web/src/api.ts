@@ -83,6 +83,9 @@ export interface UnifiedCard {
   depthTier?: 'short' | 'standard' | 'lecture'
   proseChars?: number
   llmModel?: string
+  guide?: string
+  guideChars?: number
+  restoredTranscript?: boolean
   takeaways?: { text: string; sectionIndex?: number }[]
   data_points?: { metric: string; value: string; context?: string; t?: number | null }[]
   timeline?: { t: number; title: string; gist?: string }[]

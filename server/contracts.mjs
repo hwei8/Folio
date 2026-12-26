@@ -194,6 +194,9 @@ export function renderCardToMarkdown (card) {
       }
       lines.push('')
     }
+    if (card.guide) {
+      lines.push('## 全片深度导读', '', card.guide, '')
+    }
     if (card.data_points?.length) {
       lines.push('## 关键实验与数据速览', '', '| 指标/项目 | 数值/结论 | 语境 | 时点 |', '|---|---|---|---|')
       for (const d of card.data_points) {

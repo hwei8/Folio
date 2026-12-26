@@ -133,6 +133,12 @@ export function ReaderPage ({ topics, serifMode, onToggleSerif, onRefreshTopics 
           </div>
           {card.schemaVersion >= 2 && card.sections && card.sections.length > 0 ? (
             <>
+              {card.guide && (
+                <a href="#s-guide" className="toc-item" style={{ fontWeight: 600 }}>
+                  <span className="toc-time">导读</span>
+                  全片导读（{card.guideChars ? `${Math.round(card.guideChars / 100) / 10}k字` : '约2k字'}）
+                </a>
+              )}
               {card.sections.map((s, idx) => (
                 <a key={idx} href={`#s-${idx}`} className="toc-item">
                   {s.t_start != null && <span className="toc-time">{formatTime(s.t_start)}</span>}
@@ -172,7 +178,7 @@ export function ReaderPage ({ topics, serifMode, onToggleSerif, onRefreshTopics 
             <span>·</span>
             <span>{card.published}</span>
             {card.duration && <><span>·</span><span>{card.duration}</span></>}
-            {card.depthTier === 'lecture' && <><span>·</span><span>长课讲义</span></>}
+            {card.restoredTranscript ? <><span>·</span><span>导读 + 结构化完整原文</span></> : card.depthTier === 'lecture' && <><span>·</span><span>长课讲义</span></>}
             {card.proseChars ? <><span>·</span><span>约 {card.proseChars.toLocaleString()} 字</span></> : null}
             {card.readMinutes ? <><span>·</span><span>约 {card.readMinutes} 分钟</span></> : null}
           </div>
@@ -208,8 +214,19 @@ export function ReaderPage ({ topics, serifMode, onToggleSerif, onRefreshTopics 
                 </div>
               )}
 
+              {card.guide && (
+                <section id="s-guide" style={{ marginBottom: 28, padding: '20px 22px', borderRadius: 10, background: 'var(--surface-2)', border: '1px solid var(--rule)' }}>
+                  <div className="eyebrow" style={{ marginBottom: 10 }}>
+                    全片导读{card.guideChars ? ` · 约 ${card.guideChars.toLocaleString()} 字` : ''}
+                  </div>
+                  <div className="prose-body">
+                    <MarkdownRenderer markdown={card.guide} />
+                  </div>
+                </section>
+              )}
+
               {card.data_points && card.data_points.length > 0 && (
-                <section style={{ marginBottom: 24 }}>
+                <section style={{ marginBottom: 28 }}>
                   <div className="eyebrow" style={{ marginBottom: 8 }}>关键实验与数据速览</div>
                   <div style={{ overflowX: 'auto' }}>
                     <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13.5, lineHeight: 1.5 }}>
@@ -243,6 +260,13 @@ export function ReaderPage ({ topics, serifMode, onToggleSerif, onRefreshTopics 
               )}
 
               <div className="prose-body">
+                {card.restoredTranscript && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 12, margin: '8px 0 22px', color: 'var(--ink-3)', fontSize: 12.5, letterSpacing: '0.04em' }}>
+                    <span style={{ flex: 1, height: 1, background: 'var(--rule)' }} />
+                    <span>完整结构化原文实录（按时间线忠实还原 · 约 {(card.proseChars || 0).toLocaleString()} 字）</span>
+                    <span style={{ flex: 1, height: 1, background: 'var(--rule)' }} />
+                  </div>
+                )}
                 {(card.sections || []).map((sec, idx) => (
                   <section key={idx} id={`s-${idx}`}>
                     <h2 style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
@@ -405,6 +429,13 @@ export function ReaderPage ({ topics, serifMode, onToggleSerif, onRefreshTopics 
                 </div>
               )}
               <div className="prose-body">
+                {card.restoredTranscript && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 12, margin: '8px 0 22px', color: 'var(--ink-3)', fontSize: 12.5, letterSpacing: '0.04em' }}>
+                    <span style={{ flex: 1, height: 1, background: 'var(--rule)' }} />
+                    <span>完整结构化原文实录（按时间线忠实还原 · 约 {(card.proseChars || 0).toLocaleString()} 字）</span>
+                    <span style={{ flex: 1, height: 1, background: 'var(--rule)' }} />
+                  </div>
+                )}
                 {(card.sections || []).map((sec, idx) => (
                   <section key={idx} id={`s-${idx}`}>
                     <h2>{sec.heading}</h2>
