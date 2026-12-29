@@ -37,6 +37,71 @@ export interface TopicDetail extends TopicSummary {
   refs: TopicRefItem[]
 }
 
+export interface WikiTreeNode {
+  type: 'folder' | 'page'
+  path: string
+  indexPath?: string
+  title: string
+  description?: string
+  order?: number
+  pageCount?: number
+  updatedAt?: string
+  tags?: string[]
+  children?: WikiTreeNode[]
+}
+
+export interface WikiOutboundLink {
+  kind: 'wiki' | 'source' | 'missing'
+  rawTarget: string
+  target: string
+  label: string
+}
+
+export interface WikiBacklink {
+  fromPath: string
+  fromTitle: string
+  snippet: string
+}
+
+export interface WikiChildCard {
+  type: 'folder' | 'page'
+  path: string
+  folderPath?: string
+  title: string
+  excerpt: string
+  pageCount?: number
+  updatedAt?: string
+}
+
+export interface WikiPageDetail {
+  path: string
+  folder: string
+  isIndex: boolean
+  title: string
+  description: string
+  tags: string[]
+  updatedAt: string
+  meta: Record<string, unknown>
+  body: string
+  raw: string
+  breadcrumbs: { title: string; path: string }[]
+  children: WikiChildCard[]
+  outboundLinks: WikiOutboundLink[]
+  backlinks: WikiBacklink[]
+  refs: TopicRefItem[]
+}
+
+export interface TagCount {
+  name: string
+  count: number
+}
+
+export function wikiHref (relPath: string): string {
+  const clean = String(relPath || '').replace(/^\/+|\/+$/g, '')
+  if (!clean) return '/wiki'
+  return `/wiki/${clean.split('/').map(encodeURIComponent).join('/')}`
+}
+
 export interface SourceSummary {
   id: string
   kind: SourceKind
@@ -52,6 +117,7 @@ export interface SourceSummary {
   tweetCount: number
   tldr: string
   topics: string[]
+  tags: string[]
   quality: string
   thumbnail: string
 }
@@ -154,6 +220,13 @@ async function reqJson<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  getWikiTree: () => reqJson<{ tree: WikiTreeNode[]; totalPages: number; totalFolders: number; pages: { path: string; folder: string; isIndex: boolean; title: string; description: string; excerpt: string; tags: string[]; updatedAt: string }[] }>('/api/v1/wiki/tree'),
+  getWikiPage: (relPath: string) => reqJson<{ page: WikiPageDetail }>(`/api/v1/wiki/page?path=${encodeURIComponent(relPath)}`),
+  saveWikiPage: (body: { path: string; title?: string; description?: string; tags?: string[]; content?: string; rawMarkdown?: string }) =>
+    reqJson<{ ok: boolean; path: string }>('/api/v1/wiki/page', { method: 'POST', body: JSON.stringify(body) }),
+  deleteWikiPage: (relPath: string) =>
+    reqJson<{ ok: boolean; path: string }>(`/api/v1/wiki/page?path=${encodeURIComponent(relPath)}`, { method: 'DELETE' }),
+
   getTopics: () => reqJson<{ topics: TopicSummary[] }>('/api/v1/topics'),
   getTopic: (slug: string) => reqJson<{ topic: TopicDetail }>(`/api/v1/topics/${encodeURIComponent(slug)}`),
   createTopic: (body: { title: string; description: string; volatility: 'fast' | 'evergreen'; include?: string; exclude?: string }) =>
@@ -166,10 +239,15 @@ export const api = {
     for (const [k, v] of Object.entries(params)) {
       if (v !== undefined && v !== '') qs.set(k, String(v))
     }
-    return reqJson<{ total: number; counts: Record<string, number>; items: SourceSummary[] }>(`/api/v1/sources?${qs}`)
+    return reqJson<{ total: number; counts: Record<string, number>; tags: TagCount[]; items: SourceSummary[] }>(`/api/v1/sources?${qs}`)
   },
   getSource: (id: string) => reqJson<{ source: UnifiedCard }>(`/api/v1/sources/${encodeURIComponent(id)}`),
   deleteSource: (id: string) => reqJson<{ ok: boolean; id: string }>(`/api/v1/sources/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  setSourceTags: (id: string, tags: string[]) =>
+    reqJson<{ ok: boolean; id: string; tags: string[] }>(`/api/v1/sources/${encodeURIComponent(id)}/tags`, {
+      method: 'POST',
+      body: JSON.stringify({ tags })
+    }),
   setSourceTopics: (id: string, topics: string[]) =>
     reqJson<{ ok: boolean; topics: string[] }>(`/api/v1/sources/${encodeURIComponent(id)}/topics`, {
       method: 'POST',

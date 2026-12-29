@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { api, formatTime, type SearchResponse } from '../api'
+import { api, formatTime, wikiHref, type SearchResponse } from '../api'
 
 interface CommandPaletteProps {
   open: boolean
@@ -85,13 +85,13 @@ export function CommandPalette ({ open, onClose, onToggleTheme }: CommandPalette
 
           {res && res.topics.length > 0 && (
             <>
-              <div className="eyebrow" style={{ padding: '6px 18px 4px' }}>专题手册</div>
+              <div className="eyebrow" style={{ padding: '6px 18px 4px' }}>Wiki 页面</div>
               {res.topics.map(t => (
-                <div key={t.slug} className="cmdk-row" onClick={() => { onClose(); navigate(`/wiki/${encodeURIComponent(t.slug)}`) }}>
+                <div key={t.slug} className="cmdk-row" onClick={() => { onClose(); navigate(wikiHref(t.slug)) }}>
                   <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     <strong>{t.title}</strong> {t.snippet && <span style={{ color: 'var(--ink-3)' }}>· {t.snippet}</span>}
                   </span>
-                  <span className="nav-count">专题</span>
+                  <span className="nav-count">Wiki</span>
                 </div>
               ))}
             </>

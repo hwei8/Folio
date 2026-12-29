@@ -1,22 +1,22 @@
 import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { Trash2 } from 'lucide-react'
-import { api, kindLabel, type SourceKind, type SourceSummary, type TopicSummary } from '../api'
+import { useNavigate, useSearchParams } from 'react-router-dom'
+import { Tag, Trash2, X } from 'lucide-react'
+import { api, kindLabel, type SourceKind, type SourceSummary, type TagCount } from '../api'
 
 interface LibraryPageProps {
-  topics: TopicSummary[]
   onPeekSource: (id: string) => void
-  onRefreshTopics: () => void
+  onRefreshCounts: () => void
 }
 
 type SortMode = 'newest' | 'oldest' | 'captured' | 'title'
 
-export function LibraryPage ({ topics, onPeekSource, onRefreshTopics }: LibraryPageProps) {
+export function LibraryPage ({ onPeekSource, onRefreshCounts }: LibraryPageProps) {
+  const [searchParams, setSearchParams] = useSearchParams()
   const [items, setItems] = useState<SourceSummary[]>([])
   const [counts, setCounts] = useState<Record<string, number>>({})
+  const [allTags, setAllTags] = useState<TagCount[]>([])
   const [kind, setKind] = useState<string>('')
-  const [topic, setTopic] = useState<string>('')
-  const [status, setStatus] = useState<string>('')
+  const [tag, setTag] = useState<string>(() => searchParams.get('tag') || '')
   const [sort, setSort] = useState<SortMode>('newest')
   const [q, setQ] = useState<string>('')
   const [compact, setCompact] = useState(false)
@@ -26,15 +26,29 @@ export function LibraryPage ({ topics, onPeekSource, onRefreshTopics }: LibraryP
   const navigate = useNavigate()
 
   useEffect(() => {
+    const paramTag = searchParams.get('tag') || ''
+    if (paramTag !== tag) setTag(paramTag)
+  }, [searchParams])
+
+  function selectTag (nextTag: string) {
+    setTag(nextTag)
+    const next = new URLSearchParams(searchParams)
+    if (nextTag) next.set('tag', nextTag)
+    else next.delete('tag')
+    setSearchParams(next, { replace: true })
+  }
+
+  useEffect(() => {
     const t = setTimeout(() => {
-      api.getSources({ kind, topic, status, sort, q, limit: 300 }).then(r => {
+      api.getSources({ kind, tag, sort, q, limit: 300 }).then(r => {
         setItems(r.items)
         setCounts(r.counts)
+        setAllTags(r.tags || [])
         setSelectedIdx(-1)
       }).catch(() => {})
     }, 80)
     return () => clearTimeout(t)
-  }, [kind, topic, status, sort, q])
+  }, [kind, tag, sort, q])
 
   useEffect(() => {
     if (!confirmDeleteId) return
@@ -58,7 +72,7 @@ export function LibraryPage ({ topics, onPeekSource, onRefreshTopics }: LibraryP
         [s.kind]: Math.max(0, (prev[s.kind] || 0) - 1)
       }))
       setConfirmDeleteId('')
-      onRefreshTopics()
+      onRefreshCounts()
     } catch (err) {
       console.error('Failed to delete source:', err)
     } finally {
@@ -68,8 +82,8 @@ export function LibraryPage ({ topics, onPeekSource, onRefreshTopics }: LibraryP
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement)?.tagName
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+      const elTag = (e.target as HTMLElement)?.tagName
+      if (elTag === 'INPUT' || elTag === 'TEXTAREA' || elTag === 'SELECT') return
       if (e.key === 'j') {
         e.preventDefault()
         setSelectedIdx(i => Math.min(items.length - 1, i + 1))
@@ -103,6 +117,8 @@ export function LibraryPage ({ topics, onPeekSource, onRefreshTopics }: LibraryP
     return ''
   }
 
+  const hotTags = allTags.slice(0, 14)
+
   return (
     <div className="page-container">
       <div className="filter-bar">
@@ -120,14 +136,11 @@ export function LibraryPage ({ topics, onPeekSource, onRefreshTopics }: LibraryP
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <select className="select-inline" value={topic} onChange={e => setTopic(e.target.value)}>
-            <option value="">全部专题</option>
-            {topics.map(t => <option key={t.slug} value={t.slug}>{t.title}</option>)}
-          </select>
-          <select className="select-inline" value={status} onChange={e => setStatus(e.target.value)}>
-            <option value="">全部状态</option>
-            <option value="unclassified">仅存卡片（未归类）</option>
-            <option value="partial">数据残缺 partial</option>
+          <select className="select-inline" value={tag} onChange={e => selectTag(e.target.value)} title="按 Tag 筛选">
+            <option value="">全部 Tag（{allTags.length}）</option>
+            {allTags.map(t => (
+              <option key={t.name} value={t.name}>#{t.name} ({t.count})</option>
+            ))}
           </select>
           <select className="select-inline" value={sort} onChange={e => setSort(e.target.value as SortMode)} title="排序方式">
             <option value="newest">发布：由新到旧</option>
@@ -140,7 +153,7 @@ export function LibraryPage ({ topics, onPeekSource, onRefreshTopics }: LibraryP
             type="search"
             value={q}
             onChange={e => setQ(e.target.value)}
-            placeholder="过滤标题、作者、摘要…"
+            placeholder="过滤标题、作者、Tag、摘要…"
           />
           <button type="button" className="icon-btn bordered" onClick={() => setCompact(v => !v)}>
             {compact ? '舒适视图' : '紧凑视图'}
@@ -148,8 +161,40 @@ export function LibraryPage ({ topics, onPeekSource, onRefreshTopics }: LibraryP
         </div>
       </div>
 
+      {/* Popular Tags Quick Bar */}
+      {hotTags.length > 0 && (
+        <div className="tag-strip">
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12, color: 'var(--ink-3)', marginRight: 2 }}>
+            <Tag size={12} /> 热门 Tag:
+          </span>
+          {tag && !hotTags.some(h => h.name === tag) && (
+            <button type="button" className="tag-pill active" onClick={() => selectTag('')}>
+              #{tag} <X size={11} />
+            </button>
+          )}
+          {hotTags.map(ht => {
+            const active = tag.toLowerCase() === ht.name.toLowerCase()
+            return (
+              <button
+                key={ht.name}
+                type="button"
+                className={`tag-pill ${active ? 'active' : ''}`}
+                onClick={() => selectTag(active ? '' : ht.name)}
+              >
+                #{ht.name} <span className="tag-pill-count">{ht.count}</span>
+              </button>
+            )
+          })}
+          {tag && (
+            <button type="button" className="tag-pill" onClick={() => selectTag('')} style={{ color: 'var(--ink-3)' }}>
+              清除筛选
+            </button>
+          )}
+        </div>
+      )}
+
       <div style={{ fontSize: 12, color: 'var(--ink-3)', marginBottom: 8 }}>
-        共 {items.length} 条 · 键盘 <kbd>j</kbd>/<kbd>k</kbd> 移动，<kbd>Space</kbd> 侧边预览，<kbd>Enter</kbd> 打开
+        共 {items.length} 条{tag ? `（Tag: #${tag}）` : ''} · 键盘 <kbd>j</kbd>/<kbd>k</kbd> 移动，<kbd>Space</kbd> 侧边预览，<kbd>Enter</kbd> 打开
       </div>
 
       <div>
@@ -178,9 +223,19 @@ export function LibraryPage ({ topics, onPeekSource, onRefreshTopics }: LibraryP
                   {dim && <><span>·</span><span>{dim}</span></>}
                   <span>·</span>
                   <span>{s.published}</span>
-                  {s.topics.length > 0
-                    ? s.topics.slice(0, 2).map(tp => <span key={tp} className="topic-chip">{tp}</span>)
-                    : <span style={{ color: 'var(--ink-3)' }}>未归类</span>}
+                  {(s.tags || []).slice(0, 4).map(tg => (
+                    <button
+                      key={tg}
+                      type="button"
+                      className={`topic-chip clickable ${tag.toLowerCase() === tg.toLowerCase() ? 'active' : ''}`}
+                      onClick={e => {
+                        e.stopPropagation()
+                        selectTag(tag.toLowerCase() === tg.toLowerCase() ? '' : tg)
+                      }}
+                    >
+                      #{tg}
+                    </button>
+                  ))}
                 </div>
               </div>
               <div className="lib-row-actions">

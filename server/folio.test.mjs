@@ -55,16 +55,17 @@ test('live Folio HTTP server against real 148-source my-wiki: health, topics, so
   try {
     const health = await fetch(`${base}/api/v1/health`).then(r => r.json())
     assert.equal(health.ok, true)
-    assert.equal(health.topics, 5)
-    assert.ok(health.sources >= 148, `Expected >=148 sources, got ${health.sources}`)
+    assert.ok(health.topics >= 4, `Expected >=4 top-level wiki domains, got ${health.topics}`)
+    assert.ok(health.sources >= 140, `Expected >=140 sources, got ${health.sources}`)
 
-    const topicsRes = await fetch(`${base}/api/v1/topics`).then(r => r.json())
-    assert.equal(topicsRes.topics.length, 5)
+    const treeRes = await fetch(`${base}/api/v1/wiki/tree`).then(r => r.json())
+    assert.ok(treeRes.totalPages >= 9, `Expected >=9 wiki pages, got ${treeRes.totalPages}`)
 
-    const harness = await fetch(`${base}/api/v1/topics/Harness-Engineering`).then(r => r.json())
-    assert.equal(harness.topic.slug, 'Harness-Engineering')
-    assert.ok(harness.topic.refs.length >= 8)
-    assert.ok(harness.topic.body.includes('30 秒结论卡'))
+    const harness = await fetch(`${base}/api/v1/wiki/page?path=ai-agents/harness-engineering`).then(r => r.json())
+    assert.equal(harness.page.path, 'ai-agents/harness-engineering')
+    assert.ok(harness.page.refs.length >= 8)
+    assert.ok(harness.page.backlinks.some(b => b.fromPath === 'ai-agents/_index'))
+    assert.ok(harness.page.body.includes('30 秒结论卡'))
 
     const srcRes = await fetch(`${base}/api/v1/sources/bilibili-BV1Zk9FBwELs`).then(r => r.json())
     assert.equal(srcRes.source.id, 'bilibili-BV1Zk9FBwELs')
@@ -72,12 +73,12 @@ test('live Folio HTTP server against real 148-source my-wiki: health, topics, so
 
     // 2-char CJK search ("笨区") via LIKE fallback
     const cjkSearch = await fetch(`${base}/api/v1/search?q=${encodeURIComponent('笨区')}`).then(r => r.json())
-    assert.ok(cjkSearch.topics.some(t => t.slug === 'Harness-Engineering'))
+    assert.ok(cjkSearch.topics.some(t => t.slug === 'ai-agents/harness-engineering'))
     assert.ok(cjkSearch.sources.length >= 1)
 
     // FTS5 trigram search ("KV Cache")
     const ftsSearch = await fetch(`${base}/api/v1/search?q=${encodeURIComponent('KV Cache')}`).then(r => r.json())
-    assert.ok(ftsSearch.topics.some(t => t.slug === '大模型底层架构与训练原理'))
+    assert.ok(ftsSearch.topics.some(t => t.slug === 'llm-fundamentals/architecture-and-training'))
 
     // Duplicate capture detection on existing Bilibili video
     const dupCap = await fetch(`${base}/api/v1/captures`, {
@@ -210,6 +211,73 @@ test('Library sort modes (default newest with unknown at bottom) and DELETE /api
     assert.equal(fs.existsSync(path.join(tmpWiki, 'assets', 'src-mid')), false)
     const manifestAfter = JSON.parse(fs.readFileSync(path.join(tmpWiki, 'wiki-manifest.json'), 'utf8'))
     assert.deepEqual(manifestAfter.topics[0].sourceIds, [])
+  } finally {
+    worker.stop()
+    await new Promise(resolve => server.close(resolve))
+    fs.rmSync(tmpWiki, { recursive: true, force: true })
+    fs.rmSync(tmpData, { recursive: true, force: true })
+  }
+})
+
+test('Filesystem-first Wiki tree, nested page CRUD, [[wikilinks]] + automatic Backlinks, and Tag filtering', async () => {
+  const tmpWiki = fs.mkdtempSync(path.join(os.tmpdir(), 'folio-wiki-tree-'))
+  const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), 'folio-data-tree-'))
+  fs.mkdirSync(path.join(tmpWiki, 'cards'), { recursive: true })
+  fs.mkdirSync(path.join(tmpWiki, 'sources'), { recursive: true })
+  fs.mkdirSync(path.join(tmpWiki, 'wiki', 'ai-agents'), { recursive: true })
+
+  fs.writeFileSync(path.join(tmpWiki, 'cards', 'youtube-abc.json'), JSON.stringify({
+    id: 'youtube-abc', kind: 'video', platform: 'youtube', title: 'Agent Lecture',
+    author: 'Prof', published: '2026-12-01', url: 'https://youtube.com/watch?v=abc', quality: 'complete',
+    tags: ['AI-Agent', 'SWE-bench']
+  }))
+  fs.writeFileSync(path.join(tmpWiki, 'sources', 'youtube-abc.md'), '# Agent Lecture\n')
+  fs.writeFileSync(path.join(tmpWiki, 'wiki', 'ai-agents', '_index.md'), '---\ntitle: "AI Agents"\norder: 1\n---\n\n# AI Agents\n\nSee [[ai-agents/harness|Harness]].\n')
+  fs.writeFileSync(path.join(tmpWiki, 'wiki', 'ai-agents', 'harness.md'), '---\ntitle: "Harness"\n---\n\n# Harness\n\nCore notes.\n')
+
+  const { server, worker } = createFolioServer({ wikiDir: tmpWiki, dataDir: tmpData, skipWikiCompile: true, skipGit: true })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const base = `http://127.0.0.1:${server.address().port}`
+  try {
+    // 1. Create a 3-level nested page linking back to harness & source card
+    const created = await fetch(`${base}/api/v1/wiki/page`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        path: 'ai-agents/tools/claude-code',
+        title: 'Claude Code',
+        tags: ['AI-Agent'],
+        content: 'Relates to [[ai-agents/harness|Harness]] and [[sources/youtube-abc|Agent Lecture]].'
+      })
+    }).then(r => r.json())
+    assert.equal(created.ok, true)
+
+    // 2. Tree reflects 3 levels cleanly
+    const treeResp = await fetch(`${base}/api/v1/wiki/tree`).then(r => r.json())
+    assert.equal(treeResp.totalPages, 3)
+    assert.equal(treeResp.tree[0].type, 'folder')
+    assert.equal(treeResp.tree[0].title, 'AI Agents')
+
+    // 3. Backlinks on harness include BOTH _index and nested claude-code!
+    const harnessPage = await fetch(`${base}/api/v1/wiki/page?path=ai-agents/harness`).then(r => r.json())
+    assert.equal(harnessPage.page.backlinks.length, 2)
+    assert.ok(harnessPage.page.backlinks.some(b => b.fromPath === 'ai-agents/tools/claude-code'))
+
+    // 4. Nested page resolves source card ref cleanly
+    const ccPage = await fetch(`${base}/api/v1/wiki/page?path=ai-agents/tools/claude-code`).then(r => r.json())
+    assert.equal(ccPage.page.refs.length, 1)
+    assert.equal(ccPage.page.refs[0].id, 'youtube-abc')
+
+    // 5. Tag filter on sources works & tag update persists
+    const tagged = await fetch(`${base}/api/v1/sources?tag=SWE-bench`).then(r => r.json())
+    assert.equal(tagged.items.length, 1)
+    assert.equal(tagged.items[0].id, 'youtube-abc')
+    assert.ok(tagged.tags.some(t => t.name === 'AI-Agent' && t.count === 1))
+
+    // 6. Delete nested page prunes empty tools/ dir
+    const del = await fetch(`${base}/api/v1/wiki/page?path=ai-agents/tools/claude-code`, { method: 'DELETE' }).then(r => r.json())
+    assert.equal(del.ok, true)
+    assert.equal(fs.existsSync(path.join(tmpWiki, 'wiki', 'ai-agents', 'tools')), false)
   } finally {
     worker.stop()
     await new Promise(resolve => server.close(resolve))

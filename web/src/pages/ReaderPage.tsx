@@ -1,14 +1,12 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, ExternalLink, FolderPlus, Play } from 'lucide-react'
-import { api, formatTime, kindLabel, type TopicSummary, type UnifiedCard } from '../api'
+import { ArrowLeft, ExternalLink, Play, Tag } from 'lucide-react'
+import { api, formatTime, kindLabel, type UnifiedCard } from '../api'
 import { MarkdownRenderer } from '../components/MarkdownRenderer'
 
 interface ReaderPageProps {
-  topics: TopicSummary[]
   serifMode: boolean
   onToggleSerif: () => void
-  onRefreshTopics: () => void
 }
 
 function buildEmbedUrl (card: UnifiedCard, startSec: number): string | null {
@@ -30,12 +28,13 @@ function externalTimeUrl (card: UnifiedCard, sec: number): string {
   return card.url
 }
 
-export function ReaderPage ({ topics, serifMode, onToggleSerif, onRefreshTopics }: ReaderPageProps) {
+export function ReaderPage ({ serifMode, onToggleSerif }: ReaderPageProps) {
   const { id } = useParams<{ id: string }>()
   const [searchParams] = useSearchParams()
   const [card, setCard] = useState<UnifiedCard | null>(null)
   const [loading, setLoading] = useState(true)
-  const [pickerOpen, setPickerOpen] = useState(false)
+  const [tagEditorOpen, setTagEditorOpen] = useState(false)
+  const [tagDraft, setTagDraft] = useState('')
   const [playerActive, setPlayerActive] = useState(false)
   const [playerTime, setPlayerTime] = useState(Number(searchParams.get('t') || 0))
   const [lightboxFrame, setLightboxFrame] = useState<{ src: string; caption: string; t: number } | null>(null)
@@ -45,8 +44,12 @@ export function ReaderPage ({ topics, serifMode, onToggleSerif, onRefreshTopics 
     if (!id) return
     setLoading(true)
     setPlayerActive(false)
+    setTagEditorOpen(false)
     api.getSource(id)
-      .then(r => setCard(r.source))
+      .then(r => {
+        setCard(r.source)
+        setTagDraft((r.source.tags || []).join(', '))
+      })
       .catch(() => setCard(null))
       .finally(() => setLoading(false))
   }, [id])
@@ -61,16 +64,16 @@ export function ReaderPage ({ topics, serifMode, onToggleSerif, onRefreshTopics 
     setPlayerActive(true)
   }
 
-  async function toggleTopicMembership (slug: string) {
+  async function saveTags (e: React.FormEvent) {
+    e.preventDefault()
     if (!card) return
-    const next = card.topics.includes(slug)
-      ? card.topics.filter(t => t !== slug)
-      : [...card.topics, slug]
-    await api.setSourceTopics(card.id, next)
-    setCard({ ...card, topics: next })
-    onRefreshTopics()
-    setToast(next.includes(slug) ? `已归入 ${slug}（可前往该专题点击重新编译）` : `已从 ${slug} 移出并加入排除名单`)
-    setTimeout(() => setToast(''), 3500)
+    const nextTags = [...new Set(tagDraft.split(/[,，、\n]+/).map(s => s.trim()).filter(Boolean))]
+    const r = await api.setSourceTags(card.id, nextTags)
+    setCard({ ...card, tags: r.tags })
+    setTagDraft(r.tags.join(', '))
+    setTagEditorOpen(false)
+    setToast('✓ Tag 已更新')
+    setTimeout(() => setToast(''), 2500)
   }
 
   const embedUrl = playerActive ? buildEmbedUrl(card, playerTime) : null
@@ -78,13 +81,13 @@ export function ReaderPage ({ topics, serifMode, onToggleSerif, onRefreshTopics 
   return (
     <div className="page-container">
       <div className="reader-topbar">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
           <Link to="/library" className="icon-btn bordered" style={{ textDecoration: 'none' }}>
             <ArrowLeft size={14} /> 卡片库
           </Link>
-          {card.topics.map(tp => (
-            <Link key={tp} to={`/wiki/${encodeURIComponent(tp)}`} className="topic-chip" style={{ textDecoration: 'none' }}>
-              {tp}
+          {(card.tags || []).map(tg => (
+            <Link key={tg} to={`/library?tag=${encodeURIComponent(tg)}`} className="topic-chip" style={{ textDecoration: 'none' }}>
+              #{tg}
             </Link>
           ))}
         </div>
@@ -93,8 +96,8 @@ export function ReaderPage ({ topics, serifMode, onToggleSerif, onRefreshTopics 
           <button type="button" className="icon-btn bordered" onClick={onToggleSerif}>
             Aa {serifMode ? '宋体' : '默认'}
           </button>
-          <button type="button" className="icon-btn bordered" onClick={() => setPickerOpen(v => !v)}>
-            <FolderPlus size={14} /> 归入专题 ▾
+          <button type="button" className="icon-btn bordered" onClick={() => setTagEditorOpen(v => !v)}>
+            <Tag size={13} /> 编辑 Tag
           </button>
           {card.url && (
             <a href={card.url} target="_blank" rel="noopener noreferrer" className="icon-btn bordered" style={{ textDecoration: 'none' }}>
@@ -102,19 +105,21 @@ export function ReaderPage ({ topics, serifMode, onToggleSerif, onRefreshTopics 
             </a>
           )}
 
-          {pickerOpen && (
-            <div className="popover-panel">
-              <div className="eyebrow" style={{ padding: '2px 4px 6px' }}>选择归属专题</div>
-              {topics.map(t => {
-                const checked = card.topics.includes(t.slug)
-                return (
-                  <label key={t.slug} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 4px', cursor: 'pointer', fontSize: 13 }}>
-                    <input type="checkbox" checked={checked} onChange={() => void toggleTopicMembership(t.slug)} />
-                    <span>{t.title}</span>
-                  </label>
-                )
-              })}
-            </div>
+          {tagEditorOpen && (
+            <form className="popover-panel" style={{ width: 260 }} onSubmit={e => void saveTags(e)}>
+              <div className="eyebrow" style={{ padding: '2px 0 6px' }}>编辑卡片 Tag（逗号分隔）</div>
+              <input
+                className="input-inline"
+                style={{ width: '100%', minWidth: 0 }}
+                value={tagDraft}
+                onChange={e => setTagDraft(e.target.value)}
+                placeholder="AI-Agent, ComfyUI, 评测"
+              />
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6, marginTop: 8 }}>
+                <button type="button" className="icon-btn bordered" onClick={() => setTagEditorOpen(false)}>取消</button>
+                <button type="submit" className="icon-btn primary">保存</button>
+              </div>
+            </form>
           )}
         </div>
       </div>

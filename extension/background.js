@@ -28,19 +28,8 @@ async function fetchTopics () {
 
 async function rebuildContextMenus () {
   await chrome.contextMenus.removeAll()
-  chrome.contextMenus.create({ id: 'folio-save', title: '保存到 Folio 知识库', contexts: ['page'] })
+  chrome.contextMenus.create({ id: 'folio-save', title: '保存到 Folio 卡片库', contexts: ['page'] })
   chrome.contextMenus.create({ id: 'folio-save-link', title: '保存此链接到 Folio', contexts: ['link'] })
-  chrome.contextMenus.create({ id: 'folio-save-to', title: '保存并归入专题', contexts: ['page'] })
-
-  const topics = await fetchTopics()
-  for (const t of topics) {
-    chrome.contextMenus.create({
-      id: `folio-topic:${t.slug}`,
-      parentId: 'folio-save-to',
-      title: t.title,
-      contexts: ['page']
-    })
-  }
 }
 
 function setBadge (text, color) {

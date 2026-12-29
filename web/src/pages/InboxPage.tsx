@@ -1,17 +1,15 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { RotateCcw, Trash2 } from 'lucide-react'
-import { api, kindLabel, type JobItem, type TopicSummary } from '../api'
+import { api, kindLabel, type JobItem } from '../api'
 
 interface InboxPageProps {
-  topics: TopicSummary[]
   jobs: JobItem[]
   onRefreshJobs: () => void
 }
 
-export function InboxPage ({ topics, jobs, onRefreshJobs }: InboxPageProps) {
+export function InboxPage ({ jobs, onRefreshJobs }: InboxPageProps) {
   const [url, setUrl] = useState('')
-  const [pinTopic, setPinTopic] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [notice, setNotice] = useState('')
 
@@ -23,7 +21,7 @@ export function InboxPage ({ topics, jobs, onRefreshJobs }: InboxPageProps) {
     setSubmitting(true)
     setNotice('')
     try {
-      const r = await api.submitCapture({ url: url.trim(), pinTopic: pinTopic || undefined })
+      const r = await api.submitCapture({ url: url.trim() })
       setUrl('')
       setNotice(r.alreadyExists ? `该链接已在库中：${r.title || r.sourceId}` : `已加入采集队列：${r.sourceId}`)
       onRefreshJobs()
@@ -51,10 +49,6 @@ export function InboxPage ({ topics, jobs, onRefreshJobs }: InboxPageProps) {
           onChange={e => setUrl(e.target.value)}
           placeholder="粘贴 B站 / YouTube / Reddit / X / 新闻文章链接…"
         />
-        <select className="select-inline" value={pinTopic} onChange={e => setPinTopic(e.target.value)}>
-          <option value="">自动路由（默认）</option>
-          {topics.map(t => <option key={t.slug} value={t.slug}>归入：{t.title}</option>)}
-        </select>
         <button type="submit" className="icon-btn primary" disabled={submitting}>
           {submitting ? '提交中…' : '加入队列'}
         </button>

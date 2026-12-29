@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url'
 import { FolioDb } from './db.mjs'
 import { FolioWorker } from './worker.mjs'
 import { loadManifestTopicsMap, loadUnifiedCard, normalizeCapturePayload, parseFrontmatter } from './contracts.mjs'
+import { buildBreadcrumbs, findFolderChildren, normalizeWikiRelPath, scanWikiTree } from './wiki-tree.mjs'
 
 const execFileAsync = promisify(execFile)
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -101,35 +102,48 @@ export function createFolioServer ({
   }
 
   function listTopicsSummary () {
-    const { manifest } = loadManifestTopicsMap(wikiDir)
-    return (manifest.topics || []).map(t => {
-      const wikiPath = path.join(wikiDir, 'wiki', `${t.slug}.md`)
-      let meta = {}
-      let thesisLead = t.description || ''
-      if (fs.existsSync(wikiPath)) {
-        const parsed = parseFrontmatter(fs.readFileSync(wikiPath, 'utf8'))
-        meta = parsed.meta
-        const m = parsed.body.match(/>\s*\*\*30\s*秒结论卡\*\*[\s\S]*?\n>\s*\*\*([^*\n]+)\*\*/) ||
-          parsed.body.match(/>\s*\*\*30\s*秒结论卡\*\*[\s\S]*?\n>\s*([^\n]+)/)
-        if (m) thesisLead = m[1].replace(/^[-*]\s*/, '').replace(/\*\*/g, '').trim()
+    const scan = scanWikiTree(wikiDir)
+    // Return top-level folders (with _index) and top-level pages for Home/compat
+    return scan.tree.map(node => {
+      if (node.type === 'folder') {
+        const idxPage = node.indexPath ? scan.pagesByPath.get(node.indexPath) : null
+        return {
+          slug: node.indexPath || node.path,
+          path: node.indexPath || node.path,
+          folderPath: node.path,
+          isFolder: true,
+          title: node.title,
+          description: idxPage?.description || node.description || '',
+          thesisLead: idxPage?.excerpt || node.description || '',
+          volatility: idxPage?.meta?.volatility || 'evergreen',
+          sourceOldest: idxPage?.meta?.source_oldest || '',
+          sourceNewest: idxPage?.meta?.source_newest || '',
+          compiledAt: idxPage?.updatedAt || '',
+          sourceCount: node.pageCount || 0,
+          pageCount: node.pageCount || 0,
+          unadoptedCount: 0,
+          sourceIds: [],
+          unadoptedSources: []
+        }
       }
+      const p = scan.pagesByPath.get(node.path)
       return {
-        slug: t.slug,
-        title: t.title || t.slug,
-        description: t.description || '',
-        thesisLead,
-        volatility: t.volatility || meta.volatility || 'fast',
-        include: t.include || '',
-        exclude: t.exclude || '',
-        sourceOldest: meta.source_oldest || '',
-        sourceNewest: meta.source_newest || '',
-        compiledAt: meta.compiled_at || '',
-        lastChange: t.lastChangeSummary || meta.last_change || '',
-        lastGateError: t.lastGateError || '',
-        sourceCount: (t.sourceIds || []).length,
-        unadoptedCount: (t.unadoptedSources || []).length,
-        sourceIds: t.sourceIds || [],
-        unadoptedSources: t.unadoptedSources || []
+        slug: node.path,
+        path: node.path,
+        folderPath: '',
+        isFolder: false,
+        title: node.title,
+        description: p?.description || '',
+        thesisLead: p?.excerpt || '',
+        volatility: p?.meta?.volatility || 'evergreen',
+        sourceOldest: p?.meta?.source_oldest || '',
+        sourceNewest: p?.meta?.source_newest || '',
+        compiledAt: p?.updatedAt || '',
+        sourceCount: 1,
+        pageCount: 1,
+        unadoptedCount: 0,
+        sourceIds: [],
+        unadoptedSources: []
       }
     })
   }
@@ -139,7 +153,9 @@ export function createFolioServer ({
     return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : ''
   }
 
-  function listAllSources ({ kind = '', topic = '', status = '', q = '', sort = 'newest', limit = 200, offset = 0 } = {}) {
+  const NOISE_TAG_RE = /^(万物研究所|科技猎手|热点观察局|人文历史档案馆|AI\s*IN\s*ALL|Hooxi_Official|YouDub|乐府|哔哩哔哩|B站)/i
+
+  function listAllSources ({ kind = '', tag = '', q = '', sort = 'newest', limit = 200, offset = 0 } = {}) {
     const { sourceToTopics } = loadManifestTopicsMap(wikiDir)
     const ids = new Set()
     for (const sub of ['cards', 'sources']) {
@@ -152,24 +168,34 @@ export function createFolioServer ({
     }
 
     const qLower = String(q || '').trim().toLowerCase()
-    const items = []
+    const tagLower = String(tag || '').trim().toLowerCase()
+    const tagCounts = new Map()
+    const allCards = []
+
     for (const id of ids) {
       const card = loadUnifiedCard(wikiDir, id, sourceToTopics)
       if (!card) continue
+      const cleanTags = (card.tags || []).map(t => String(t || '').trim()).filter(Boolean)
+      for (const t of cleanTags) {
+        if (!NOISE_TAG_RE.test(t)) tagCounts.set(t, (tagCounts.get(t) || 0) + 1)
+      }
+      allCards.push({ card, cleanTags })
+    }
+
+    const items = []
+    for (const { card, cleanTags } of allCards) {
       if (kind && card.kind !== kind) continue
-      if (topic && !(card.topics || []).includes(topic)) continue
-      if (status === 'unclassified' && (card.topics || []).length > 0) continue
-      if (status === 'partial' && card.quality === 'complete') continue
+      if (tagLower && !cleanTags.some(t => t.toLowerCase() === tagLower)) continue
       if (qLower) {
-        const hay = `${card.title} ${card.author} ${card.tldr || ''} ${(card.tags || []).join(' ')}`.toLowerCase()
+        const hay = `${card.title} ${card.author} ${card.tldr || ''} ${cleanTags.join(' ')}`.toLowerCase()
         if (!hay.includes(qLower)) continue
       }
       const firstFrame = card.frames?.[0]?.assetPath || ''
       let capturedAt = card.capturedAt || ''
       if (!capturedAt) {
-        const statTarget = fs.existsSync(path.join(wikiDir, 'cards', `${id}.json`))
-          ? path.join(wikiDir, 'cards', `${id}.json`)
-          : path.join(wikiDir, 'sources', `${id}.md`)
+        const statTarget = fs.existsSync(path.join(wikiDir, 'cards', `${card.id}.json`))
+          ? path.join(wikiDir, 'cards', `${card.id}.json`)
+          : path.join(wikiDir, 'sources', `${card.id}.md`)
         try { capturedAt = fs.statSync(statTarget).mtime.toISOString() } catch {}
       }
       items.push({
@@ -187,6 +213,7 @@ export function createFolioServer ({
         tweetCount: card.tweetCount || 0,
         tldr: card.tldr || card.verdict?.text || card.thesis?.text || card.thesis || '',
         topics: card.topics || [],
+        tags: cleanTags.filter(t => !NOISE_TAG_RE.test(t)),
         quality: card.quality || 'complete',
         thumbnail: firstFrame ? `/${firstFrame}` : ''
       })
@@ -206,7 +233,6 @@ export function createFolioServer ({
     } else if (sort === 'title') {
       items.sort((a, b) => (a.title || '').localeCompare(b.title || '', 'zh-Hans-CN') || a.id.localeCompare(b.id))
     } else {
-      // Default: newest first (valid YYYY-MM-DD descending, unknown pushed to bottom)
       items.sort((a, b) => {
         const da = validDateKey(a.published)
         const dbDate = validDateKey(b.published)
@@ -217,6 +243,10 @@ export function createFolioServer ({
       })
     }
 
+    const tags = [...tagCounts.entries()]
+      .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'zh-Hans-CN'))
+      .map(([name, count]) => ({ name, count }))
+
     return {
       total: items.length,
       counts: {
@@ -226,6 +256,7 @@ export function createFolioServer ({
         thread: items.filter(i => i.kind === 'thread').length,
         article: items.filter(i => i.kind === 'article').length
       },
+      tags,
       items: items.slice(offset, offset + limit)
     }
   }
@@ -346,13 +377,47 @@ export function createFolioServer ({
       if (req.method === 'GET' && pathname === '/api/v1/sources') {
         return jsonResp(res, 200, listAllSources({
           kind: urlObj.searchParams.get('kind') || '',
-          topic: urlObj.searchParams.get('topic') || '',
-          status: urlObj.searchParams.get('status') || '',
+          tag: urlObj.searchParams.get('tag') || '',
           q: urlObj.searchParams.get('q') || '',
           sort: urlObj.searchParams.get('sort') || 'newest',
           limit: Number(urlObj.searchParams.get('limit') || 200),
           offset: Number(urlObj.searchParams.get('offset') || 0)
         }))
+      }
+      const srcTagsMatch = pathname.match(/^\/api\/v1\/sources\/([^/]+)\/tags$/)
+      if (req.method === 'POST' && srcTagsMatch) {
+        const id = srcTagsMatch[1]
+        const body = await readJsonBody(req)
+        const nextTags = [...new Set((Array.isArray(body.tags) ? body.tags : []).map(t => String(t || '').trim()).filter(Boolean))].slice(0, 12)
+        const cardFile = safeResolveUnder(path.join(wikiDir, 'cards'), `${id}.json`)
+        const sourceFile = safeResolveUnder(path.join(wikiDir, 'sources'), `${id}.md`)
+        let updated = false
+        if (cardFile && fs.existsSync(cardFile)) {
+          const card = JSON.parse(fs.readFileSync(cardFile, 'utf8'))
+          card.tags = nextTags
+          fs.writeFileSync(cardFile, JSON.stringify(card, null, 2) + '\n', 'utf8')
+          updated = true
+        }
+        if (sourceFile && fs.existsSync(sourceFile)) {
+          const raw = fs.readFileSync(sourceFile, 'utf8')
+          const tagLine = `tags: [${nextTags.map(t => JSON.stringify(t)).join(', ')}]`
+          const nextRaw = /^tags:\s*.*$/m.test(raw)
+            ? raw.replace(/^tags:\s*.*$/m, tagLine)
+            : raw.replace(/^---\r?\n/, `---\n${tagLine}\n`)
+          fs.writeFileSync(sourceFile, nextRaw, 'utf8')
+          updated = true
+        }
+        if (!updated) return jsonResp(res, 404, { error: 'Source not found' })
+        db.rebuildIndexFromWiki(wikiDir)
+        if (!skipGit) {
+          try {
+            await execFileAsync('git', ['-C', wikiDir, 'add', '-A', '--', `cards/${id}.json`, `sources/${id}.md`])
+            const { stdout } = await execFileAsync('git', ['-C', wikiDir, 'diff', '--cached', '--name-only'])
+            if (stdout.trim()) await execFileAsync('git', ['-C', wikiDir, 'commit', '-m', `source: update tags for ${id}`])
+          } catch {}
+        }
+        broadcast('wiki-updated', { sourceId: id, tags: nextTags })
+        return jsonResp(res, 200, { ok: true, id, tags: nextTags })
       }
       const srcEvidenceMatch = pathname.match(/^\/api\/v1\/sources\/([^/]+)\/evidence$/)
       if (req.method === 'GET' && srcEvidenceMatch) {
@@ -446,7 +511,164 @@ export function createFolioServer ({
         return jsonResp(res, 200, { ok: true, id })
       }
 
-      // ── Topics (Wiki Handbooks) ──
+      // ── Filesystem-First Wiki Tree & Page CRUD (zero manifest required!) ──
+      if (req.method === 'GET' && pathname === '/api/v1/wiki/tree') {
+        const scan = scanWikiTree(wikiDir)
+        return jsonResp(res, 200, {
+          tree: scan.tree,
+          totalPages: scan.totalPages,
+          totalFolders: scan.totalFolders,
+          pages: scan.pages.map(p => ({
+            path: p.path,
+            folder: p.folder,
+            isIndex: p.isIndex,
+            title: p.title,
+            description: p.description,
+            excerpt: p.excerpt,
+            tags: p.tags,
+            updatedAt: p.updatedAt
+          }))
+        })
+      }
+
+      if (req.method === 'GET' && pathname === '/api/v1/wiki/page') {
+        const reqPath = normalizeWikiRelPath(urlObj.searchParams.get('path') || '')
+        const scan = scanWikiTree(wikiDir)
+        const resolvedPath = scan.pagesByPath.has(reqPath)
+          ? reqPath
+          : (scan.pagesByPath.has(`${reqPath}/_index`) ? `${reqPath}/_index` : scan.slugLookup.get(reqPath.toLowerCase()) || '')
+        const page = resolvedPath ? scan.pagesByPath.get(resolvedPath) : null
+        if (!page) return jsonResp(res, 404, { error: 'Wiki page not found', requestedPath: reqPath })
+
+        const outboundLinks = scan.outboundByPath.get(page.path) || []
+        const backlinks = scan.backlinksByPath.get(page.path) || []
+        const breadcrumbs = buildBreadcrumbs(page.path, scan)
+        const children = findFolderChildren(page.path, scan)
+
+        // Resolve referenced source cards (from frontmatter `sources` + [[sources/<id>]] wikilinks)
+        const refIdSet = new Set()
+        if (Array.isArray(page.meta?.sources)) {
+          for (const sid of page.meta.sources) refIdSet.add(String(sid))
+        }
+        for (const link of outboundLinks) {
+          if (link.kind === 'source') refIdSet.add(link.target)
+        }
+        const refs = [...refIdSet].map((sid, idx) => {
+          const c = loadUnifiedCard(wikiDir, sid)
+          return {
+            num: idx + 1,
+            id: sid,
+            kind: c?.kind || 'video',
+            title: c?.title || sid,
+            author: c?.author || '',
+            published: c?.published || '',
+            duration: c?.duration || '',
+            tldr: c?.tldr || '',
+            url: c?.url || ''
+          }
+        })
+
+        return jsonResp(res, 200, {
+          page: {
+            path: page.path,
+            folder: page.folder,
+            isIndex: page.isIndex,
+            title: page.title,
+            description: page.description,
+            tags: page.tags,
+            updatedAt: page.updatedAt,
+            meta: page.meta,
+            body: page.body,
+            raw: page.raw,
+            breadcrumbs,
+            children,
+            outboundLinks,
+            backlinks,
+            refs
+          }
+        })
+      }
+
+      if (req.method === 'POST' && pathname === '/api/v1/wiki/page') {
+        const body = await readJsonBody(req)
+        const relPath = normalizeWikiRelPath(body.path || '')
+        if (!relPath) return jsonResp(res, 400, { error: 'Valid wiki page path is required (e.g. ai-agents/claude-code)' })
+        const absFile = safeResolveUnder(path.join(wikiDir, 'wiki'), `${relPath}.md`)
+        if (!absFile) return jsonResp(res, 400, { error: 'Invalid wiki page path' })
+
+        fs.mkdirSync(path.dirname(absFile), { recursive: true })
+        let fullText = ''
+        if (typeof body.rawMarkdown === 'string' && body.rawMarkdown.trim()) {
+          fullText = body.rawMarkdown.endsWith('\n') ? body.rawMarkdown : `${body.rawMarkdown}\n`
+        } else {
+          const title = String(body.title || path.posix.basename(relPath)).trim()
+          const description = String(body.description || '').trim()
+          const tags = Array.isArray(body.tags) ? body.tags.map(t => String(t).trim()).filter(Boolean) : []
+          const today = new Date().toISOString().slice(0, 10)
+          const fm = [
+            '---',
+            `title: ${JSON.stringify(title)}`,
+            description ? `description: ${JSON.stringify(description)}` : null,
+            tags.length ? `tags: [${tags.map(t => JSON.stringify(t)).join(', ')}]` : null,
+            `updated: ${JSON.stringify(today)}`,
+            '---',
+            '',
+            `# ${title}`,
+            '',
+            String(body.content || '').trim() || '在此编写笔记，支持 `[[双链]]` 链接其他 Wiki 页面或卡片库 `[[sources/卡片ID]]`。',
+            ''
+          ].filter(v => v !== null).join('\n')
+          fullText = fm
+        }
+
+        fs.writeFileSync(absFile, fullText, 'utf8')
+        db.rebuildIndexFromWiki(wikiDir)
+
+        if (!skipGit) {
+          try {
+            await execFileAsync('git', ['-C', wikiDir, 'add', '--', `wiki/${relPath}.md`])
+            const { stdout } = await execFileAsync('git', ['-C', wikiDir, 'diff', '--cached', '--name-only'])
+            if (stdout.trim()) await execFileAsync('git', ['-C', wikiDir, 'commit', '-m', `wiki: save ${relPath}`])
+          } catch {}
+        }
+
+        broadcast('wiki-updated', { wikiPath: relPath, saved: true })
+        return jsonResp(res, 200, { ok: true, path: relPath })
+      }
+
+      if (req.method === 'DELETE' && pathname === '/api/v1/wiki/page') {
+        const relPath = normalizeWikiRelPath(urlObj.searchParams.get('path') || '')
+        if (!relPath) return jsonResp(res, 400, { error: 'path is required' })
+        const absFile = safeResolveUnder(path.join(wikiDir, 'wiki'), `${relPath}.md`)
+        if (!absFile || !fs.existsSync(absFile)) return jsonResp(res, 404, { error: 'Wiki page not found' })
+
+        fs.unlinkSync(absFile)
+        // Prune empty parent directories under wiki/
+        const rootWiki = path.resolve(wikiDir, 'wiki')
+        let parent = path.dirname(absFile)
+        while (parent.startsWith(rootWiki) && parent !== rootWiki) {
+          try {
+            if (fs.readdirSync(parent).length === 0) {
+              fs.rmdirSync(parent)
+              parent = path.dirname(parent)
+            } else break
+          } catch { break }
+        }
+
+        db.rebuildIndexFromWiki(wikiDir)
+        if (!skipGit) {
+          try {
+            await execFileAsync('git', ['-C', wikiDir, 'add', '-A', '--', 'wiki'])
+            const { stdout } = await execFileAsync('git', ['-C', wikiDir, 'diff', '--cached', '--name-only'])
+            if (stdout.trim()) await execFileAsync('git', ['-C', wikiDir, 'commit', '-m', `wiki: delete ${relPath}`])
+          } catch {}
+        }
+
+        broadcast('wiki-updated', { wikiPath: relPath, deleted: true })
+        return jsonResp(res, 200, { ok: true, path: relPath })
+      }
+
+      // ── Topics (Legacy compatibility aliases backed by Filesystem Wiki Tree) ──
       if (req.method === 'GET' && pathname === '/api/v1/topics') {
         return jsonResp(res, 200, { topics: listTopicsSummary() })
       }
@@ -573,6 +795,37 @@ export function createFolioServer ({
     } catch (err) {
       console.error('[api error]', err)
       return jsonResp(res, 500, { error: String(err.message || err) })
+    }
+  })
+
+  // ── Live Filesystem Watcher (hot-syncs external AI sessions & Obsidian edits!) ──
+  const watchers = []
+  let watchTimer = null
+  const triggerHotReindex = () => {
+    if (watchTimer) clearTimeout(watchTimer)
+    watchTimer = setTimeout(() => {
+      try {
+        db.rebuildIndexFromWiki(wikiDir)
+        broadcast('wiki-updated', { externalSync: true })
+      } catch {}
+    }, 600)
+  }
+  for (const sub of ['wiki', 'cards', 'sources']) {
+    const dir = path.join(wikiDir, sub)
+    if (!fs.existsSync(dir)) continue
+    try {
+      const w = fs.watch(dir, { recursive: sub === 'wiki' }, (_ev, filename) => {
+        if (!filename || String(filename).startsWith('.')) return
+        triggerHotReindex()
+      })
+      w.on('error', () => {})
+      watchers.push(w)
+    } catch {}
+  }
+  server.on('close', () => {
+    if (watchTimer) clearTimeout(watchTimer)
+    for (const w of watchers) {
+      try { w.close() } catch {}
     }
   })
 

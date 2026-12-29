@@ -5,7 +5,6 @@ const titleLine = document.getElementById('titleLine')
 const urlLine = document.getElementById('urlLine')
 const captureBtn = document.getElementById('captureBtn')
 const statusLine = document.getElementById('statusLine')
-const topicChips = document.getElementById('topicChips')
 const openWorkbench = document.getElementById('openWorkbench')
 const toggleSettings = document.getElementById('toggleSettings')
 const settingsBox = document.getElementById('settingsBox')
@@ -15,7 +14,6 @@ const saveSettingsBtn = document.getElementById('saveSettingsBtn')
 
 let activeServerUrl = 'http://127.0.0.1:3790'
 let currentTab = null
-let selectedTopic = ''
 
 function isInternalOrSelfUrl (tabUrl, serverUrl) {
   if (!tabUrl || !/^https?:\/\//i.test(tabUrl)) return true
@@ -28,29 +26,7 @@ function isInternalOrSelfUrl (tabUrl, serverUrl) {
   }
 }
 
-async function loadTopicsAndStatus () {
-  // Load fixed topics (single optional pin before clicking Save)
-  chrome.runtime.sendMessage({ type: 'GET_TOPICS' }, (res) => {
-    topicChips.innerHTML = ''
-    if (!res?.ok || !(res.topics || []).length) {
-      topicChips.innerHTML = '<span class="meta">未连上服务（请先点右下角「服务设置」配置地址）</span>'
-      return
-    }
-    for (const t of res.topics) {
-      const btn = document.createElement('button')
-      btn.type = 'button'
-      btn.className = 'chip'
-      btn.textContent = t.title
-      btn.onclick = () => {
-        selectedTopic = selectedTopic === t.slug ? '' : t.slug
-        for (const el of topicChips.querySelectorAll('.chip')) {
-          el.classList.toggle('active', el.textContent === t.title && selectedTopic === t.slug)
-        }
-      }
-      topicChips.appendChild(btn)
-    }
-  })
-
+async function loadPageStatus () {
   if (!currentTab?.url) return
   if (isInternalOrSelfUrl(currentTab.url, activeServerUrl)) {
     captureBtn.disabled = true
@@ -60,7 +36,6 @@ async function loadTopicsAndStatus () {
   }
 
   captureBtn.disabled = false
-  // Read-only check whether this URL is already saved
   try {
     const headers = apiTokenInput.value.trim() ? { Authorization: `Bearer ${apiTokenInput.value.trim()}` } : {}
     const r = await fetch(`${activeServerUrl}/api/v1/check?url=${encodeURIComponent(currentTab.url)}`, { headers })
@@ -70,13 +45,14 @@ async function loadTopicsAndStatus () {
       if (info.kind) metaLine.textContent = `${kindNames[info.kind] || '页面'} · ${info.platform || 'web'}`
       if (info.exists) {
         statusLine.className = 'status ok'
-        statusLine.textContent = `✓ 已在库中${info.topics?.length ? `（${info.topics.join(', ')}）` : ''}`
+        statusLine.textContent = '✓ 已在卡片库中'
         captureBtn.textContent = '已在库中 — 点此在 Folio 打开'
         captureBtn.onclick = () => chrome.tabs.create({ url: `${activeServerUrl}/s/${encodeURIComponent(info.sourceId)}` })
       }
     }
   } catch {
-    // Server offline; user can open settings without triggering any capture!
+    statusLine.className = 'status warn'
+    statusLine.textContent = '未连上服务（请点右下角「服务设置」检查地址）'
   }
 }
 
@@ -92,7 +68,7 @@ async function init () {
   titleLine.textContent = currentTab?.title || '无标题页面'
   urlLine.textContent = currentTab?.url || ''
 
-  await loadTopicsAndStatus()
+  await loadPageStatus()
 }
 
 captureBtn.addEventListener('click', () => {
@@ -101,7 +77,7 @@ captureBtn.addEventListener('click', () => {
   statusLine.className = 'status'
   statusLine.textContent = '◌ 正在提取元数据与字幕/正文…'
 
-  chrome.runtime.sendMessage({ type: 'CAPTURE_ACTIVE_TAB', pinTopic: selectedTopic }, (res) => {
+  chrome.runtime.sendMessage({ type: 'CAPTURE_ACTIVE_TAB' }, (res) => {
     if (!res?.ok) {
       captureBtn.disabled = false
       statusLine.className = 'status err'
@@ -142,8 +118,8 @@ saveSettingsBtn.addEventListener('click', async () => {
   openWorkbench.href = activeServerUrl
   chrome.runtime.sendMessage({ type: 'REFRESH_MENUS' }, () => {
     statusLine.className = 'status ok'
-    statusLine.textContent = '✓ 服务地址已保存，右键专题菜单已同步'
-    void loadTopicsAndStatus()
+    statusLine.textContent = '✓ 服务地址已保存'
+    void loadPageStatus()
   })
 })
 

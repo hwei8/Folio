@@ -5,6 +5,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { loadManifestTopicsMap, loadUnifiedCard, parseFrontmatter } from './contracts.mjs'
+import { scanWikiTree } from './wiki-tree.mjs'
 
 export class FolioDb {
   constructor (dbPath) {
@@ -236,33 +237,27 @@ export class FolioDb {
     try {
       this.db.exec('DELETE FROM docs; DELETE FROM docs_fts;')
 
-      // 1. Index all Wiki handbooks
-      const wikiPathDir = path.join(wikiDir, 'wiki')
+      // 1. Index all Wiki pages recursively (Filesystem-first directory tree!)
+      const wikiScan = scanWikiTree(wikiDir)
       let wikiCount = 0
-      if (fs.existsSync(wikiPathDir)) {
-        for (const f of fs.readdirSync(wikiPathDir).filter(x => x.endsWith('.md')).sort()) {
-          const slug = f.slice(0, -3)
-          const raw = fs.readFileSync(path.join(wikiPathDir, f), 'utf8')
-          const { meta, body } = parseFrontmatter(raw)
-          const topicMeta = (manifest.topics || []).find(t => t.slug === slug)
-          this.upsertDoc({
-            id: `wiki:${slug}`,
-            docType: 'wiki',
-            kind: 'wiki',
-            platform: 'wiki',
-            title: meta.title || topicMeta?.title || slug,
-            author: `${meta.source_count || topicMeta?.sourceIds?.length || 0} 来源`,
-            published: meta.source_newest || '',
-            duration: '',
-            tldr: meta.description || topicMeta?.description || '',
-            topics: [slug],
-            tags: [],
-            quality: 'complete',
-            body,
-            updatedAt: meta.compiled_at || ''
-          })
-          wikiCount++
-        }
+      for (const page of wikiScan.pages) {
+        this.upsertDoc({
+          id: `wiki:${page.path}`,
+          docType: 'wiki',
+          kind: 'wiki',
+          platform: 'wiki',
+          title: page.title,
+          author: page.folder || 'Wiki',
+          published: page.updatedAt || '',
+          duration: '',
+          tldr: page.description || page.excerpt || '',
+          topics: [page.path],
+          tags: page.tags || [],
+          quality: 'complete',
+          body: page.body,
+          updatedAt: page.updatedAt || ''
+        })
+        wikiCount++
       }
 
       // 2. Index all Source cards (union of cards/*.json and sources/*.md)

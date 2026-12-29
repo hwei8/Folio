@@ -50,23 +50,62 @@ export function classifyVideoTier (bundle) {
   return { tier: 'short', label: '精炼卡片', targetRange: '800–1,400 字', maxFrames: 10, durationSec, totalChars }
 }
 
-// ── Stage 1 (Long Lecture): Text-First Outline + Semantic Frame Timestamp Picker ─
+const NOISE_TAG_RE = /^(万物研究所|科技猎手|热点观察局|人文历史档案馆|AI\s*IN\s*ALL|Hooxi_Official|YouDub|乐府|哔哩哔哩|B站)/i
+
+export function buildTagGuidance (existingTags = []) {
+  const clean = (existingTags || []).filter(t => t && !NOISE_TAG_RE.test(t)).slice(0, 40)
+  if (clean.length === 0) {
+    return '- `tags`：输出 3–5 个简洁、规范的主题标签（如 `AI-Agent`、`ComfyUI`、`本地推理`、`硬件评测`），严禁填平台活动名或作者名。'
+  }
+  return `- \`tags\`：输出 3–5 个简洁规范的主题标签；**优先复用以下已有高频标签**以保持词表统一（确属新领域再建新标签，严禁填平台活动名或作者名）：${clean.join('、')}`
+}
+
+async function runPool (items, concurrency, fn) {
+  const results = new Array(items.length)
+  let nextIdx = 0
+  async function worker () {
+    while (true) {
+      const i = nextIdx++
+      if (i >= items.length) break
+      results[i] = await fn(items[i], i)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, () => worker()))
+  return results
+}
+
+// ── Stage 1 (Medium/Long Video): Text-First Structure, Style, Metadata & Frame Picker ─
 export async function planLectureStructureAndFrames (bundle, { llmConfig = null } = {}) {
   const cfg = llmConfig || resolveLlmConfig()
   const tierInfo = classifyVideoTier(bundle)
+  const isLecture = tierInfo.tier === 'lecture'
+  const chapterRange = isLecture ? '8–12' : '4–7'
+  const frameRange = isLecture ? '16–22' : '10–14'
+
   const transcriptText = (bundle.transcriptSegments || [])
     .map(s => `[${formatDuration((s.startMs || 0) / 1000)} | ${Math.round((s.startMs || 0) / 1000)}s] ${s.text}`)
     .join('\n')
 
   const system = [
-    '你是资深技术课程编辑。你正在为一段长课程/深度讲座做“第一阶段结构规划与精准 PPT 抽帧点名”。',
-    '任务：通读带时间戳的完整字幕，输出两件事：',
-    '1. `outline`：8–12 个逻辑连贯的讲义章节（含开始/结束秒数与核心讲点，若末尾有 Q&A 问答需单独规划）；',
-    '2. `frameRequests`：挑出 18–22 个最可能展示关键 PPT、架构图、实验对比表、基准折线图、公式或代码的精确秒数 `t`（在讲者提到图表/案例后 +2 到 +4 秒，确保画面稳定；避开纯开场寒暄和纯人像口播；覆盖全片各章节）。',
-    '严格输出合法 JSON，不带 Markdown 围栏：',
+    '你是资深技术内容架构师。你正在为一段中长视频做“第一阶段结构规划、风格判定与关键画面点名”。',
+    '首先核验 `<transcript>` 的主题是否与 `<meta>` 标题/简介明显吻合；如果明显是张冠李戴的无关字幕，立即返回 `{"mismatch": true, "mismatchReason": "..."}`。',
+    '否则输出合法 JSON（不带 Markdown 代码围栏）：',
+    `1. \`contentStyle\`：判定内容形态——实操软件/工作流/代码教程选 \`"tutorial"\`，课程/学术讲座/深度技术分析选 \`"lecture"\`，观点评述/访谈选 \`"commentary"\`；`,
+    `2. \`outline\`：${chapterRange} 个按时间顺序连续覆盖全片的自然章节（含 \`heading\`、\`t_start\` 秒数、\`t_end\` 秒数、\`gist\` ≤45字、\`focus\` 本节核心知识点）；`,
+    `3. \`frameRequests\`：挑出 ${frameRange} 个最可能展示关键 PPT、架构图、参数面板、工作流节点、对比表或代码的精确秒数 \`t\`（在提到画面后 +2 到 +4 秒，避开纯人像口播）；`,
+    '4. `tldr`（≤70字总判断）、`takeaways`（4–6 条核心要点 + 对应 `sectionIndex`）、`data_points`（关键量化数据/参数表，最多 8 条）、`limits`（适用边界或局限）、`tags`（3–5 个规范标签）。',
+    buildTagGuidance(bundle.existingTags),
+    'JSON 格式：',
     '{',
-    '  "outline": [{"heading": "章节标题", "t_start": 0, "t_end": 420, "focus": "本节必须写透的核心机制/实验/对比"}],',
-    '  "frameRequests": [{"t": 245, "reason": "展示 SWE-bench 早期解决率对比图"}]',
+    '  "mismatch": false,',
+    '  "contentStyle": "lecture|tutorial|commentary",',
+    '  "tldr": "≤70字总判断",',
+    '  "takeaways": [{"text": "带条件核心要点", "sectionIndex": 0}],',
+    '  "data_points": [{"metric": "指标/参数", "value": "数值", "context": "语境", "t": 120}],',
+    '  "outline": [{"heading": "章节标题", "t_start": 0, "t_end": 300, "gist": "≤45字简介", "focus": "核心知识点"}],',
+    '  "frameRequests": [{"t": 245, "reason": "展示某图表或参数界面"}],',
+    '  "limits": "适用边界或局限；无则留空",',
+    '  "tags": ["标签1", "标签2"]',
     '}'
   ].join('\n')
 
@@ -77,12 +116,25 @@ export async function planLectureStructureAndFrames (bundle, { llmConfig = null 
     '</transcript>'
   ].join('\n')
 
-  const { parsed } = await callMultimodalJson(cfg, { system, prompt, temperature: 0.15, maxTokens: 8192, timeoutMs: 180000 })
+  const { parsed } = await callMultimodalJson(cfg, { system, prompt, temperature: 0.15, maxTokens: 12288, timeoutMs: 240000 })
+  if (parsed.mismatch) {
+    return { mismatch: true, mismatchReason: parsed.mismatchReason || '字幕与视频标题不匹配', outline: [], frameRequests: [] }
+  }
   const outline = Array.isArray(parsed.outline) ? parsed.outline : []
   const frameRequests = (Array.isArray(parsed.frameRequests) ? parsed.frameRequests : [])
     .map(r => ({ t: Math.max(3, Math.round(Number(r.t) || 0)), reason: String(r.reason || '').slice(0, 80) }))
-    .filter(r => r.t > 0 && (tierInfo.durationSec <= 0 || r.t < tierInfo.durationSec - 5))
-  return { outline, frameRequests }
+    .filter(r => r.t > 0 && (tierInfo.durationSec <= 0 || r.t < tierInfo.durationSec - 4))
+  return {
+    mismatch: false,
+    contentStyle: ['tutorial', 'lecture', 'commentary'].includes(parsed.contentStyle) ? parsed.contentStyle : 'lecture',
+    tldr: cleanCliche(String(parsed.tldr || '')),
+    takeaways: Array.isArray(parsed.takeaways) ? parsed.takeaways : [],
+    data_points: Array.isArray(parsed.data_points) ? parsed.data_points : [],
+    limits: String(parsed.limits || '').trim(),
+    tags: Array.isArray(parsed.tags) ? parsed.tags.map(String).slice(0, 6) : [],
+    outline,
+    frameRequests
+  }
 }
 
 const SHARED_RULES = [
@@ -220,55 +272,238 @@ export async function transcribeAudioFile (filePath, { format = 'mp3', title = '
   })).filter(s => s.text)
 }
 
+async function generateVideoCompactGuide (cfg, bundle, outline, contentStyle) {
+  const segs = bundle.transcriptSegments || []
+  const fullText = segs.map(s => `[${formatDuration((s.startMs || 0) / 1000)}] ${s.text}`).join('\n')
+  const targetChars = contentStyle === 'tutorial' ? '800–1,200' : '1,200–1,600'
+  const system = [
+    '你是一位顶尖的技术知识架构师。请为这段视频撰写一份高密度的「全片导读」。',
+    `1. 篇幅控制在 **${targetChars} 中文字**，字字有信息量、零废话。`,
+    '2. 帮读者在 1–2 分钟内建立完整因果骨架：核心问题是什么、整体分哪几个阶段/步骤推进、各部分如何衔接、最容易踩坑或最反直觉的 3 个关键判断。',
+    '3. 用 3–4 个简洁 `###` 小模块 + 紧凑短段/要点，严禁 AI 套话（禁止“本视频主要介绍了”“综上所述”），保留精准英文术语与关键数字。',
+    '4. 直接输出 Markdown 正文（不输出 `#` 总标题，不用代码围栏）。'
+  ].join('\n')
+
+  const prompt = [
+    `标题：${bundle.metadata.title || bundle.sourceId}`,
+    `作者：${bundle.metadata.author || 'Unknown'} | 日期：${bundle.metadata.publishedAt || 'unknown'}`,
+    '章节目录：',
+    ...outline.map(o => `- [${formatDuration(o.t_start || 0)}] ${o.heading}`),
+    '',
+    '<full_transcript>',
+    fullText,
+    '</full_transcript>'
+  ].join('\n')
+
+  const res = await completeUnified({
+    system,
+    prompt,
+    jsonMode: false,
+    preferredProvider: cfg.provider || 'opencode-go',
+    opencodeModel: cfg.opencodeModel || 'opencode-go/deepseek-v4.1-flash',
+    opencodeFallbackModel: cfg.opencodeFallbackModel || 'opencode-go/gemini-4-argon',
+    openrouterModel: cfg.openrouterModel || 'google/gemini-3.8-flash',
+    maxTokens: 12288,
+    timeoutMs: 240000
+  })
+  return res.content.trim().replace(/^#+\s*.*?导读\s*\n+/, '').trim()
+}
+
+async function distillStructuredVideoChapter (cfg, bundle, ch, totalChapters, contentStyle) {
+  const isTutorial = contentStyle === 'tutorial'
+  const styleRules = isTutorial
+    ? [
+        '- **实操教程专属结构**：把零散口播重排为可直接照做的 **SOP 操作步骤（`1. 2. 3.`）** + **关键参数/模型/节点配置表（Markdown 表格）** + **避坑提醒（`> **避坑**：...`）**。',
+        '- 每一个提到的插件名、节点名、模型文件名、版本号、分辨率、步数、CFG、槽位、提示词要点都精确保留，砍掉所有过程口水。'
+      ]
+    : [
+        '- **课程/分析专属结构**：按「核心概念/动机 → 具体机制/设计 → 实验数据/反例 → 局限或演进」结构化展开。',
+        '- 遇到多方法对比、历史演进、实验消融、指标变化时，**优先用 Markdown 表格**呈现。',
+        '- 保留所有具体案例与现场 Q&A 结论（用紧凑的 `- **Q：...** → **A**：...`），砍掉寒暄与口语绕弯。'
+      ]
+
+  const system = [
+    '你是一位极致追求「高信息密度 + 零知识点遗漏 + 极强可扫描性」的技术笔记重构专家。',
+    '任务：把给定章节的原始字幕，重构为**用最少文字完整保留 100% 原始知识点的结构化笔记**，并从本节附带的候选截图中挑出高信息密度画面（剔除纯人像口播）。',
+    '【核心铁律】：',
+    '1. `prose` 第一行必须写一句 `> **本章主干**：...`（30–50 字），交代承上启下的因果衔接 + 本章核心结论。',
+    '2. 100% 保留原始知识点、数字、参数、工具/论文名、步骤、反例、避坑与问答结论，绝不跳步；同时大刀阔斧挤干口语水分。',
+    '3. 拒绝大段叙事文字墙！用 `### 小标题` + 粗体词头短要点（`- **概念**：1–2 句`）+ Markdown 对比/参数表 + 有序步骤组织。',
+    ...styleRules,
+    '4. 用附带画面截图/PPT 校准口播 ASR 误差，并把图中口播漏说的精确文件名/参数/数字写入表格或要点。',
+    '5. `<prev_context>` 仅用于承接上下文，不要重复整理。',
+    '6. 严格输出合法 JSON（不带 Markdown 围栏）：',
+    '{',
+    '  "prose": "本节结构化 Markdown 正文（不含 ## 大标题和图片语法）",',
+    '  "selectedFrames": [{"id": "F0001", "caption": "客观描述画面里有什么，≤45字"}]',
+    '}'
+  ].join('\n')
+
+  const formatSegs = arr => arr.map(s => `[${formatDuration((s.startMs || 0) / 1000)}] ${s.text}`).join('\n')
+  const prompt = [
+    `标题：${bundle.metadata.title || bundle.sourceId}`,
+    `当前章节（第 ${ch.index + 1}/${totalChapters} 节）：${ch.heading}（${formatDuration(ch.t_start)} – ${formatDuration(ch.t_end)}）`,
+    ch.frames.length > 0 ? `本节附带 ${ch.frames.length} 张候选截图，请用于校准术语/数字，并在 selectedFrames 中仅保留高信息密度非人像帧。` : '',
+    '',
+    ch.prevSlice.length > 0 ? `<prev_context>\n${formatSegs(ch.prevSlice)}\n</prev_context>\n` : '',
+    '<current_chapter_transcript>',
+    formatSegs(ch.slice),
+    '</current_chapter_transcript>'
+  ].filter(Boolean).join('\n')
+
+  const images = ch.frames.map(f => ({ label: `[${f.id} | ${formatDuration(f.t)}]`, filePath: f.filePath }))
+  const { parsed, provider, model } = await callMultimodalJson(cfg, {
+    system,
+    prompt,
+    images,
+    maxTokens: 16384,
+    timeoutMs: 240000
+  })
+  const prose = cleanCliche(String(parsed.prose || '').trim().replace(/^##\s+[^\n]+\n+/, '').trim())
+  const validIds = new Set(ch.frames.map(f => f.id))
+  const selectedFrames = (Array.isArray(parsed.selectedFrames) ? parsed.selectedFrames : [])
+    .filter(f => validIds.has(f.id))
+    .map(f => ({ id: f.id, caption: String(f.caption || '').slice(0, 80) }))
+  return { index: ch.index, prose, selectedFrames, provider, model }
+}
+
 async function summarizeVideo (cfg, bundle, quality, warnings) {
   const tierInfo = classifyVideoTier(bundle)
-  const isLecture = tierInfo.tier === 'lecture'
-  const isStandard = tierInfo.tier === 'standard'
 
-  const depthRules = isLecture
-    ? [
-        '【当前档位：长课 / 深度讲义模式（目标总正文 4,800–6,800 中文字！）】',
-        '- 这是一场长课程/深度技术讲座，读者希望**读完这份讲义就能代替重刷 1+ 小时视频**，严禁写成干瘪的 1,000 字目录提纲！',
-        '- 必须输出 **8–12 个逻辑递进的深度章节**，每节正文 **450–700 中文字**，每节用 `\\n\\n` 分成 2–4 个节奏舒适的自然段（禁止一整块 600 字不换行的文字墙！）。',
-        '- 强制保留四类高含金量干货：',
-        '  1) **机制与因果推导**（为什么旧方案失败、新架构具体怎么运作、设计权衡在哪里）；',
-        '  2) **具体论文/工具/基准数字**（不要只说“提升显著”，必须把字幕或 PPT 图中提到的具体百分比、版本、代码行数、成本、消融对比写出来）；',
-        '  3) **反直觉判断与讲师原话洞见**（必要时在段内用简洁要点列出核心对比，但保持流畅专栏文风）；',
-        '  4) **末尾 Q&A 问答精选**：若视频有听众问答环节，务必提取 3–6 个最有启发的问题与讲师回答放入 `qa` 数组！',
-        '- 必须输出 **顶部 1 分钟导读**：`takeaways`（4–6 条带条件的核心收获，每条标注对应的 `sectionIndex` 0-based 序号）以及 `data_points`（4–8 条最关键的基准/实验/量化数据速览表）。',
-        '- 从传入的关键帧图片中精选 **8–14 张**真正含 PPT/架构图/实验表/代码的高信息密度画面（果断剔除纯讲师人像/过场黑屏），将画面里口播略过的关键数字或图例写进正文与 ≤45 字客观图注。'
-      ]
-    : isStandard
-      ? [
-          '【当前档位：中长深度笔记模式（目标总正文 1,800–3,200 中文字）】',
-          '- 输出 **5–7 个章节**，每节 **300–500 字**（用 `\\n\\n` 分成 2 个自然段），保留完整论证机制、对比数据与关键案例。',
-          '- 输出 3–5 条 `takeaways` 与关键 `data_points`（有量化数据时填）。',
-          '- 从候选帧中精选 5–9 张高信息密度图表/代码/界面帧（不选纯人像口播）。'
-        ]
-      : [
-          '【当前档位：短评精炼卡片模式（目标总正文 800–1,400 中文字）】',
-          '- 输出 **3–4 个章节**，每节 **180–350 字**，利落讲清核心论证、关键证据与边界。',
-          '- 精选 2–6 张高信息密度关键帧（不选纯人像口播）。'
-        ]
+  // ── Path A: Medium / Long Videos (>=12m or >=4.5k chars) -> 4-Way Parallel High-Density Structured Restoration!
+  const plan = bundle.lecturePlan
+  if ((tierInfo.tier === 'lecture' || tierInfo.tier === 'standard') && plan?.outline?.length >= 2) {
+    if (plan.mismatch) {
+      return {
+        ok: false,
+        status: 'needs_capture',
+        reason: `字幕与视频标题明显不匹配（已拦截防张冠李戴）：${plan.mismatchReason || '疑似抓取到错误的字幕轨'}`
+      }
+    }
 
+    const segs = bundle.transcriptSegments || []
+    const allFrames = (bundle.frames || []).slice().sort((a, b) => a.t - b.t)
+    const outline = [...plan.outline].sort((a, b) => (a.t_start || 0) - (b.t_start || 0))
+    if (outline[0] && outline[0].t_start > 15) outline[0].t_start = 0
+
+    const chapters = outline.map((o, i) => {
+      const t0 = Math.max(0, Number(o.t_start || 0))
+      const t1 = i + 1 < outline.length ? Math.max(t0 + 1, Number(outline[i + 1].t_start || 0)) : Math.max(tierInfo.durationSec + 5, 999999)
+      const slice = segs.filter(s => (s.startMs || 0) >= t0 * 1000 && (s.startMs || 0) < t1 * 1000)
+      const prevSlice = segs.filter(s => (s.startMs || 0) < t0 * 1000).slice(-4)
+      const chFrames = allFrames.filter(f => f.t >= t0 && (i + 1 === outline.length || f.t < t1))
+      return { index: i, heading: String(o.heading || `第 ${i + 1} 节`).trim(), gist: String(o.gist || ''), t_start: t0, t_end: Math.min(t1, tierInfo.durationSec || t1), slice, prevSlice, frames: chFrames }
+    }).filter(ch => ch.slice.length > 0)
+
+    const tasks = [{ type: 'guide' }, ...chapters.map(ch => ({ type: 'chapter', ch }))]
+    let guideText = ''
+    const byIdx = new Map()
+    let usedModel = `${cfg.provider}:${cfg.opencodeModel}`
+
+    await runPool(tasks, 4, async (task) => {
+      if (task.type === 'guide') {
+        guideText = await generateVideoCompactGuide(cfg, bundle, chapters, plan.contentStyle)
+      } else {
+        const res = await distillStructuredVideoChapter(cfg, bundle, task.ch, chapters.length, plan.contentStyle)
+        byIdx.set(res.index, res)
+        usedModel = `${res.provider}:${res.model}`
+      }
+    })
+
+    const frameById = new Map(allFrames.map(f => [f.id, f]))
+    const keptFramesMap = new Map()
+    const sections = chapters.map(ch => {
+      const r = byIdx.get(ch.index)
+      const fids = []
+      for (const sf of r?.selectedFrames || []) {
+        const orig = frameById.get(sf.id)
+        if (!orig) continue
+        keptFramesMap.set(sf.id, {
+          id: sf.id,
+          t: orig.t,
+          caption: sf.caption || `${ch.heading.slice(0, 28)} 画面`,
+          assetPath: `assets/${bundle.sourceId}/${sf.id}.webp`
+        })
+        fids.push(sf.id)
+      }
+      return {
+        heading: ch.heading,
+        t_start: ch.t_start,
+        prose: r?.prose || '',
+        frames: fids
+      }
+    }).filter(s => s.prose.length > 0)
+
+    const validFrames = [...keptFramesMap.values()].sort((a, b) => a.t - b.t)
+    const takeaways = (plan.takeaways || [])
+      .map(t => typeof t === 'string'
+        ? { text: cleanCliche(t), sectionIndex: 0 }
+        : { text: cleanCliche(String(t.text || '')), sectionIndex: Number.isFinite(Number(t.sectionIndex)) ? Number(t.sectionIndex) : 0 })
+      .filter(t => t.text)
+      .slice(0, 6)
+    const dataPoints = (plan.data_points || [])
+      .map(d => ({ metric: String(d.metric || '').trim(), value: String(d.value || '').trim(), context: String(d.context || '').trim(), t: d.t != null ? Number(d.t) : null }))
+      .filter(d => d.metric && d.value)
+      .slice(0, 10)
+
+    const proseChars = sections.reduce((acc, s) => acc + s.prose.length, 0)
+    const durationStr = tierInfo.durationSec ? formatDuration(tierInfo.durationSec) : ''
+    return {
+      ok: true,
+      card: {
+        id: bundle.sourceId,
+        schemaVersion: 2,
+        kind: 'video',
+        platform: bundle.platform,
+        depthTier: tierInfo.tier,
+        contentStyle: plan.contentStyle,
+        guide: guideText,
+        guideChars: guideText.length,
+        proseChars,
+        llmModel: usedModel,
+        title: bundle.metadata.title || bundle.sourceId,
+        author: bundle.metadata.author || 'Unknown',
+        published: (bundle.metadata.publishedAt || 'unknown').slice(0, 10),
+        capturedAt: bundle.capturedAt,
+        duration: durationStr,
+        url: bundle.canonicalUrl || bundle.url,
+        quality,
+        warnings,
+        tldr: plan.tldr || guideText.slice(0, 70),
+        takeaways,
+        data_points: dataPoints,
+        timeline: chapters.map(ch => ({ t: ch.t_start, title: ch.heading.slice(0, 22), gist: ch.gist })),
+        sections,
+        frames: validFrames,
+        qa: [],
+        claims: takeaways.map(t => ({ text: t.text, t: chapters[t.sectionIndex]?.t_start || 0 })),
+        limits: plan.limits || '',
+        skipped: [],
+        tags: (plan.tags || []).filter(t => t && !NOISE_TAG_RE.test(t)).slice(0, 6)
+      }
+    }
+  }
+
+  // ── Path B: Short Videos (<12m & <4.5k chars) -> Single-Pass High-Density Structured Card
   const system = [
     SHARED_RULES,
     '',
-    '【视频卡片专属规范】：',
-    '- **防张冠李戴首要核验**：先检查 `<transcript>` 的主题是否与 `<meta>` 的标题/简介明显吻合！如果字幕讲的是完全不相干的另一个视频（例如标题讲手机、字幕讲减肥），必须立即返回 `{"mismatch": true, "mismatchReason": "说明不匹配原因"}`，严禁硬总结！',
-    ...depthRules,
-    '- 若提供了精选关键帧图片（带 [F0001 | MM:SS] 标签），只在对应小节真正讲到画面内容时将其 ID 填入该节 `frames` 字段，并为选中的帧写 ≤45 字客观画面描述。',
+    '【短视频高密度结构化卡片规范】：',
+    '- **防张冠李戴首要核验**：先检查 `<transcript>` 的主题是否与 `<meta>` 的标题/简介明显吻合！若明显不匹配，立即返回 `{"mismatch": true, "mismatchReason": "..."}`。',
+    '- 输出 **3–5 个结构化章节**：每节第一行写 `> **本章主干**：...`（25–45 字），随后用粗体词头要点（`- **关键点**：1–2 句`）、对比表格或有序步骤完整还原全部原始知识点，挤干口语水分，拒绝大段流水账。',
+    '- 输出 3–5 条 `takeaways`；有量化数据/参数对比时填入 `data_points`。',
+    buildTagGuidance(bundle.existingTags),
+    '- 若提供了候选关键帧图片（带 [F0001 | MM:SS] 标签），仅选高信息密度图表/界面/代码帧（剔除纯人像口播），并校准图中数字与术语。',
     '- 严格输出合法 JSON（不带 Markdown 代码围栏）：',
     '{',
     '  "mismatch": false,',
     '  "tldr": "≤70字，一句话说清核心判断与价值",',
     '  "takeaways": [{"text": "带条件的核心结论（≤60字）", "sectionIndex": 0}],',
-    '  "data_points": [{"metric": "基准/指标名", "value": "具体数值/对比", "context": "语境与条件", "t": 1200}],',
+    '  "data_points": [{"metric": "基准/指标名", "value": "具体数值/对比", "context": "语境与条件", "t": 120}],',
     '  "timeline": [{"t": 0, "title": "≤16字章节名", "gist": "≤45字陈述句"}],',
-    '  "sections": [{"heading": "陈述式标题", "t_start": 0, "prose": "分段流畅正文（用\\\\n\\\\n分段）", "frames": ["F0001"]}],',
+    '  "sections": [{"heading": "陈述式标题", "t_start": 0, "prose": "> **本章主干**：...\\n\\n- **要点**：...", "frames": ["F0001"]}],',
     '  "frames": [{"id": "F0001", "t": 120, "caption": "画面里有什么，≤45字"}],',
-    '  "qa": [{"q": "听众核心问题", "a": "讲师核心回答与洞见（2–4句）", "t": 4500}],',
-    '  "claims": [{"text": "可沉淀进专题的关键主张或数据", "t": 120}],',
+    '  "claims": [{"text": "关键主张或数据", "t": 120}],',
     '  "limits": "作者自述边界、局限或前提；无则为空字符串",',
     '  "skipped": ["00:00-00:30 片头/广告"],',
     '  "tags": ["标签1", "标签2"]',
@@ -279,30 +514,19 @@ async function summarizeVideo (cfg, bundle, quality, warnings) {
     .map(s => `[${s.id} | ${formatDuration((s.startMs || 0) / 1000)}] ${s.text}`)
     .join('\n')
 
-  const outlineHint = Array.isArray(bundle.plannedOutline) && bundle.plannedOutline.length > 0
-    ? [
-        '',
-        '<planned_outline>',
-        ...bundle.plannedOutline.map((o, idx) => `${idx + 1}. [${formatDuration(o.t_start || 0)}-${formatDuration(o.t_end || 0)}] ${o.heading} — 重点：${o.focus || ''}`),
-        '</planned_outline>'
-      ].join('\n')
-    : ''
-
   const prompt = [
     `<meta>`,
     `标题: ${bundle.metadata.title || bundle.sourceId}`,
-    `作者: ${bundle.metadata.author || 'Unknown'} | 发布日期: ${bundle.metadata.publishedAt || 'unknown'} | 时长: ${formatDuration(tierInfo.durationSec)} | 档位: ${tierInfo.label}（目标 ${tierInfo.targetRange}）`,
+    `作者: ${bundle.metadata.author || 'Unknown'} | 发布日期: ${bundle.metadata.publishedAt || 'unknown'} | 时长: ${formatDuration(tierInfo.durationSec)}`,
     bundle.metadata.description ? `简介: ${bundle.metadata.description.slice(0, 1500)}` : '',
     `</meta>`,
-    outlineHint,
     '',
     '<transcript>',
     transcriptText,
     '</transcript>'
   ].filter(Boolean).join('\n')
 
-  const maxImgCount = isLecture ? 22 : isStandard ? 14 : 10
-  const frames = (bundle.frames || []).slice(0, maxImgCount)
+  const frames = (bundle.frames || []).slice(0, 10)
   const images = frames.map(f => ({
     label: `[${f.id} | ${formatDuration(f.t)}]`,
     filePath: f.filePath
@@ -312,8 +536,8 @@ async function summarizeVideo (cfg, bundle, quality, warnings) {
     system,
     prompt,
     images,
-    maxTokens: isLecture ? 32768 : 16384,
-    timeoutMs: isLecture ? 300000 : 180000
+    maxTokens: 16384,
+    timeoutMs: 180000
   })
   if (parsed.mismatch) {
     return {
@@ -324,7 +548,6 @@ async function summarizeVideo (cfg, bundle, quality, warnings) {
   }
   const frameIndex = new Map(frames.map(f => [f.id, f]))
   const parsedFramesById = new Map((parsed.frames || []).filter(f => frameIndex.has(f.id)).map(f => [f.id, f]))
-  // Ensure any frame referenced inside sections is also registered in validFrames
   for (const s of parsed.sections || []) {
     for (const fid of s.frames || []) {
       if (frameIndex.has(fid) && !parsedFramesById.has(fid)) {
@@ -366,16 +589,7 @@ async function summarizeVideo (cfg, bundle, quality, warnings) {
     .filter(d => d.metric && d.value)
     .slice(0, 10)
 
-  const qa = (Array.isArray(parsed.qa) ? parsed.qa : [])
-    .map(item => ({
-      q: String(item.q || '').trim(),
-      a: cleanCliche(String(item.a || '')),
-      t: item.t != null ? Number(item.t) : null
-    }))
-    .filter(item => item.q && item.a)
-    .slice(0, 8)
-
-  const proseChars = sections.reduce((acc, s) => acc + s.prose.length, 0) + qa.reduce((acc, item) => acc + item.a.length, 0)
+  const proseChars = sections.reduce((acc, s) => acc + s.prose.length, 0)
   const durationStr = tierInfo.durationSec ? formatDuration(tierInfo.durationSec) : ''
   return {
     ok: true,
@@ -401,11 +615,11 @@ async function summarizeVideo (cfg, bundle, quality, warnings) {
       timeline: (parsed.timeline || []).map(t => ({ t: Number(t.t || 0), title: String(t.title || ''), gist: String(t.gist || '') })),
       sections,
       frames: validFrames,
-      qa,
+      qa: [],
       claims: (parsed.claims || []).map(c => ({ text: String(c.text || ''), t: Number(c.t || 0) })),
       limits: String(parsed.limits || '').trim(),
       skipped: Array.isArray(parsed.skipped) ? parsed.skipped.map(String) : [],
-      tags: Array.isArray(parsed.tags) ? parsed.tags.map(String).slice(0, 8) : (bundle.metadata.tags || [])
+      tags: (Array.isArray(parsed.tags) ? parsed.tags.map(String) : (bundle.metadata.tags || [])).filter(t => t && !NOISE_TAG_RE.test(t)).slice(0, 6)
     }
   }
 }
@@ -419,6 +633,7 @@ async function summarizeReddit (cfg, bundle, quality, warnings) {
     '- 严禁自己编造百分比！阵营权重会由程序按你引用的评论 ID 所在 score 自动计算。',
     '- 反讽/玩梗评论按真实含义归类，无法判断就排除。',
     '- 每条 evidence 的 `quote` 必须是从输入评论中逐字复制的 ≤90 字原文。',
+    buildTagGuidance(bundle.existingTags),
     '- 严格输出 JSON：',
     '{',
     '  "verdict": {"text": "2–3句讨论收敛结论", "consensus": "共识|多数|分裂|无结论"},',
@@ -530,6 +745,7 @@ async function summarizeThread (cfg, bundle, quality, warnings) {
     '- 按论证逻辑重组为 3–7 步推理链（不要逐条机械翻译），区分作者与被引用推文。',
     '- 作者自述的数据/战绩单独放进 `self_reported` 供 UI 标示“作者自述”。',
     '- 回复只收 ≤3 条真正有价值的纠错或补充。',
+    buildTagGuidance(bundle.existingTags),
     '- 严格输出 JSON：',
     '{',
     '  "thesis": "一句话主旨",',
@@ -582,6 +798,7 @@ async function summarizeArticle (cfg, bundle, quality, warnings) {
     '',
     '【新闻 / 技术长文卡片专属规范】：',
     '- 提炼核心论点 + 2–4 个支撑点、跟随原文结构的连贯展开段落（带段落序号 `p`）、3–5 句原文逐字金句（必须逐字匹配原文，绝不改写放进引号）、带日期的数据事实、以及原文明示的作者立场/利益相关。',
+    buildTagGuidance(bundle.existingTags),
     '- 严格输出 JSON：',
     '{',
     '  "thesis": {"text": "一句话核心论点", "supports": ["支撑点1", "支撑点2"]},',

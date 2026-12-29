@@ -7,7 +7,7 @@ import { EventEmitter } from 'node:events'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
-import { renderCardToMarkdown } from './contracts.mjs'
+import { renderCardToMarkdown, parseFrontmatter } from './contracts.mjs'
 import {
   cleanupJobCache,
   downloadAndCompressAudio,
@@ -76,6 +76,42 @@ export class FolioWorker extends EventEmitter {
     return updated
   }
 
+  _collectTopTags (limit = 40) {
+    const counts = new Map()
+    const noise = /^(万物研究所|科技猎手|热点观察局|人文历史档案馆|AI\s*IN\s*ALL|Hooxi_Official|YouDub|乐府|哔哩哔哩|B站)/i
+    const cardsDir = path.join(this.wikiDir, 'cards')
+    const sourcesDir = path.join(this.wikiDir, 'sources')
+    const seen = new Set()
+    if (fs.existsSync(cardsDir)) {
+      for (const f of fs.readdirSync(cardsDir)) {
+        if (!f.endsWith('.json')) continue
+        seen.add(f.slice(0, -5))
+        try {
+          const c = JSON.parse(fs.readFileSync(path.join(cardsDir, f), 'utf8'))
+          for (const t of c.tags || []) {
+            const s = String(t || '').trim()
+            if (s && !noise.test(s)) counts.set(s, (counts.get(s) || 0) + 1)
+          }
+        } catch {}
+      }
+    }
+    if (fs.existsSync(sourcesDir)) {
+      for (const f of fs.readdirSync(sourcesDir)) {
+        if (!f.endsWith('.md')) continue
+        const id = f.slice(0, -3)
+        if (seen.has(id)) continue
+        try {
+          const { meta } = parseFrontmatter(fs.readFileSync(path.join(sourcesDir, f), 'utf8'))
+          for (const t of Array.isArray(meta.tags) ? meta.tags : []) {
+            const s = String(t || '').trim()
+            if (s && !noise.test(s)) counts.set(s, (counts.get(s) || 0) + 1)
+          }
+        } catch {}
+      }
+    }
+    return [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, limit).map(([t]) => t)
+  }
+
   async _processJob (job) {
     const payload = job.payload
     const jobCacheDir = path.join(this.cacheDir, job.id)
@@ -96,6 +132,7 @@ export class FolioWorker extends EventEmitter {
         blocks: payload.blocks || [],
         posts: payload.posts || [],
         frames: [],
+        existingTags: this._collectTopTags(40),
         coverage: payload.coverage || {}
       }
 
@@ -176,17 +213,34 @@ export class FolioWorker extends EventEmitter {
           }
         }
 
-        // 1b. For long lectures (>35m or >16k chars), run Stage-1 text planner to choose 18-22 exact PPT/chart timestamps!
+        // 1b. For medium/long videos (>=12m or >=4.5k chars), run Stage-1 planner to split chapters & request exact visual timestamps!
         const tierInfo = classifyVideoTier(bundle)
         let requestedFrameTs = []
-        if (hasSubs && tierInfo.tier === 'lecture') {
-          this._update(job.id, { captureStatus: 'extracting', progress: 34, stageMessage: `识别为长课（${Math.round(tierInfo.durationSec / 60)} 分钟），正在规划讲义大纲并点名关键 PPT 时间点…`, warnings })
+        if (hasSubs && (tierInfo.tier === 'lecture' || tierInfo.tier === 'standard')) {
+          this._update(job.id, {
+            captureStatus: 'extracting',
+            progress: 34,
+            stageMessage: `识别为${tierInfo.label}（${Math.max(1, Math.round(tierInfo.durationSec / 60))} 分钟），正在规划章节结构并点名关键画面…`,
+            warnings
+          })
           try {
             const plan = await planLectureStructureAndFrames(bundle)
+            bundle.lecturePlan = plan
             bundle.plannedOutline = plan.outline
+            if (plan.mismatch) {
+              this._update(job.id, {
+                captureStatus: 'needs_capture',
+                wikiStatus: 'none',
+                progress: 100,
+                stageMessage: `字幕与视频标题明显不匹配（已拦截）：${plan.mismatchReason}`,
+                errorMessage: plan.mismatchReason,
+                warnings
+              })
+              return
+            }
             requestedFrameTs = (plan.frameRequests || []).map(r => r.t)
           } catch (planErr) {
-            warnings.push(`长课第一阶段规划跳过（回退常规抽帧）：${String(planErr.message || planErr).slice(0, 100)}`)
+            warnings.push(`第一阶段章节规划跳过（回退常规抽帧）：${String(planErr.message || planErr).slice(0, 100)}`)
           }
         }
 
@@ -400,48 +454,12 @@ export class FolioWorker extends EventEmitter {
       this._update(job.id, {
         title: card.title,
         captureStatus: 'published',
-        wikiStatus: this.skipWikiCompile ? 'card_only' : 'pending',
-        progress: 90,
-        stageMessage: '源卡片已发布可阅读，正在增量路由至 Wiki…',
+        wikiStatus: 'none',
+        progress: 100,
+        stageMessage: `已完成：高密度结构化卡片已发布${card.tags?.length ? `（Tag：${card.tags.slice(0, 4).join(' / ')}）` : ''}`,
         warnings: card.warnings || warnings
       })
-
-      // ── Step 4: Commit B — Decoupled Wiki Incremental Ingestion (failure NEVER breaks published card!)
-      if (!this.skipWikiCompile && fs.existsSync(path.join(this.wikiDir, 'wiki-manifest.json'))) {
-        try {
-          const ingestArgs = [INGEST_SCRIPT, '--wiki-dir', this.wikiDir, '--ingest-card', card.id]
-          if (job.pinTopic) ingestArgs.push('--pin', `${card.id}:${job.pinTopic}`)
-          if (this.skipGit) ingestArgs.push('--skip-git')
-
-          const { stdout } = await execFileAsync(process.execPath, ingestArgs, { timeout: 180000 })
-          let wikiStatus = 'card_only'
-          if (stdout.includes('[needs-review]')) wikiStatus = 'needs_review'
-          else if (stdout.includes('[keep-prose]')) wikiStatus = 'corroborating'
-          else if (stdout.includes('✔ wiki/')) wikiStatus = 'updated'
-
-          this.db.rebuildIndexFromWiki(this.wikiDir)
-          this._update(job.id, {
-            wikiStatus,
-            progress: 100,
-            stageMessage: wikiStatus === 'updated'
-              ? '已完成：源卡片发布并增量更新专题手册'
-              : wikiStatus === 'corroborating'
-                ? '已完成：源卡片发布，已挂为重复印证来源'
-                : wikiStatus === 'needs_review'
-                  ? '已完成：源卡片发布，专题差异待人工复核'
-                  : '已完成：源卡片发布（仅存卡片库）'
-          })
-          this.emit('wiki-updated', { sourceId: card.id, wikiStatus })
-        } catch (wikiErr) {
-          this._update(job.id, {
-            wikiStatus: 'failed',
-            progress: 100,
-            stageMessage: `源卡片已发布，但专题增量更新失败：${String(wikiErr.message || wikiErr).slice(0, 120)}`
-          })
-        }
-      } else {
-        this._update(job.id, { progress: 100, stageMessage: '已完成：源卡片已发布' })
-      }
+      this.emit('wiki-updated', { sourceId: card.id, publishedCard: true })
     } catch (err) {
       this._update(job.id, {
         captureStatus: 'failed',
