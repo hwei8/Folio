@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Link, NavLink, Route, Routes, useNavigate } from 'react-router-dom'
-import { ChevronDown, ChevronRight, FileText, Folder, Home, Inbox, Layers, Moon, PanelLeftClose, PanelLeftOpen, Plus, Sun } from 'lucide-react'
+import { Link, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
+import { ChevronDown, ChevronRight, FileText, Folder, Home, Inbox, Layers, Menu, Moon, PanelLeftClose, PanelLeftOpen, Plus, Search, Sun, X } from 'lucide-react'
 import { api, wikiHref, type JobItem, type WikiTreeNode } from './api'
 import { HomePage } from './pages/HomePage'
 import { WikiPage } from './pages/WikiPage'
@@ -23,6 +23,7 @@ function collectFolderPaths (nodes: WikiTreeNode[]): string[] {
 
 export default function App () {
   const navigate = useNavigate()
+  const location = useLocation()
   const [wikiTree, setWikiTree] = useState<WikiTreeNode[]>([])
   const [totalWikiPages, setTotalWikiPages] = useState(0)
   const [expandedFolders, setExpandedFolders] = useState<Record<string, boolean>>({})
@@ -31,8 +32,14 @@ export default function App () {
   const [peekSourceId, setPeekSourceId] = useState<string | null>(null)
   const [cmdkOpen, setCmdkOpen] = useState(false)
   const [collapsed, setCollapsed] = useState(false)
+  const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const [theme, setTheme] = useState<'paper' | 'dark'>(() => (localStorage.getItem('folio_theme') === 'dark' ? 'dark' : 'paper'))
   const [serifMode, setSerifMode] = useState<boolean>(() => localStorage.getItem('folio_serif') === '1')
+
+  // Auto-close mobile drawer on route change
+  useEffect(() => {
+    setMobileNavOpen(false)
+  }, [location.pathname, location.search])
 
   // New Wiki page modal state
   const [newPageOpen, setNewPageOpen] = useState(false)
@@ -91,6 +98,7 @@ export default function App () {
         setPeekSourceId(null)
         setCmdkOpen(false)
         setNewPageOpen(false)
+        setMobileNavOpen(false)
       }
     }
     window.addEventListener('keydown', onKey)
@@ -192,14 +200,53 @@ export default function App () {
 
   return (
     <div className={`folio-shell ${collapsed ? 'collapsed' : ''}`}>
-      <aside className="folio-sidebar">
+      {/* Mobile Sticky Top Navigation Bar (visible <= 900px) */}
+      <header className="mobile-topbar">
+        <button
+          type="button"
+          className="icon-btn bordered"
+          onClick={() => setMobileNavOpen(true)}
+          aria-label="打开目录侧栏"
+        >
+          <Menu size={18} />
+          <span>目录</span>
+        </button>
+        <Link to="/" className="brand-link" style={{ fontSize: 17 }}>
+          <span>◐</span>
+          <span>Folio</span>
+        </Link>
+        <button
+          type="button"
+          className="icon-btn bordered"
+          onClick={() => setCmdkOpen(true)}
+          aria-label="搜索"
+        >
+          <Search size={16} />
+        </button>
+      </header>
+
+      {mobileNavOpen && (
+        <div className="mobile-nav-backdrop" onClick={() => setMobileNavOpen(false)} />
+      )}
+
+      <aside className={`folio-sidebar ${mobileNavOpen ? 'mobile-open' : ''}`}>
         <div style={{ minHeight: 0, overflowY: 'auto' }}>
           <div className="brand-bar">
             <Link to="/" className="brand-link">
               <span>◐</span>
               <span className="brand-name">Folio</span>
             </Link>
-            <button type="button" className="kbd-chip" onClick={() => setCmdkOpen(true)}>⌘K</button>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <button type="button" className="kbd-chip" onClick={() => setCmdkOpen(true)}>⌘K</button>
+              <button
+                type="button"
+                className="icon-btn mobile-close-btn"
+                onClick={() => setMobileNavOpen(false)}
+                aria-label="关闭侧栏"
+              >
+                <X size={16} />
+              </button>
+            </div>
           </div>
 
           <div className="nav-list">
