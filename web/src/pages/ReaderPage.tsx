@@ -1,6 +1,6 @@
-import { useEffect, useState } from 'react'
-import { Link, useParams, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, ExternalLink, Play, Tag } from 'lucide-react'
+import { useCallback, useEffect, useState } from 'react'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { ArrowLeft, ExternalLink, Play, RefreshCw, Tag } from 'lucide-react'
 import { api, formatTime, kindLabel, type UnifiedCard } from '../api'
 import { MarkdownRenderer } from '../components/MarkdownRenderer'
 
@@ -30,29 +30,92 @@ function externalTimeUrl (card: UnifiedCard, sec: number): string {
 
 export function ReaderPage ({ serifMode, onToggleSerif }: ReaderPageProps) {
   const { id } = useParams<{ id: string }>()
+  const navigate = useNavigate()
   const [searchParams] = useSearchParams()
   const [card, setCard] = useState<UnifiedCard | null>(null)
   const [loading, setLoading] = useState(true)
   const [tagEditorOpen, setTagEditorOpen] = useState(false)
   const [tagDraft, setTagDraft] = useState('')
+  const [regenPopoverOpen, setRegenPopoverOpen] = useState(false)
+  const [regenSubmitting, setRegenSubmitting] = useState(false)
+  const [targetLangLabel, setTargetLangLabel] = useState('简体中文')
   const [playerActive, setPlayerActive] = useState(false)
   const [playerTime, setPlayerTime] = useState(Number(searchParams.get('t') || 0))
   const [lightboxFrame, setLightboxFrame] = useState<{ src: string; caption: string; t: number } | null>(null)
   const [toast, setToast] = useState('')
 
-  useEffect(() => {
-    if (!id) return
-    setLoading(true)
-    setPlayerActive(false)
-    setTagEditorOpen(false)
-    api.getSource(id)
+  const reloadCard = useCallback((sourceId: string) => {
+    api.getSource(sourceId)
       .then(r => {
         setCard(r.source)
         setTagDraft((r.source.tags || []).join(', '))
       })
       .catch(() => setCard(null))
       .finally(() => setLoading(false))
-  }, [id])
+  }, [])
+
+  useEffect(() => {
+    if (!id) return
+    setLoading(true)
+    setPlayerActive(false)
+    setTagEditorOpen(false)
+    setRegenPopoverOpen(false)
+    reloadCard(id)
+  }, [id, reloadCard])
+
+  // Auto-refresh card when regeneration finishes via SSE
+  useEffect(() => {
+    if (!id) return
+    const es = new EventSource('/api/v1/events')
+    const onUpdated = (ev: MessageEvent) => {
+      try {
+        const info = JSON.parse(ev.data || '{}')
+        if (info.sourceId === id) {
+          reloadCard(id)
+          if (info.regenerated) {
+            setToast('✓ 卡片已按当前设置重新生成')
+            setTimeout(() => setToast(''), 4000)
+          }
+        }
+      } catch {}
+    }
+    es.addEventListener('wiki-updated', onUpdated)
+    return () => {
+      es.removeEventListener('wiki-updated', onUpdated)
+      es.close()
+    }
+  }, [id, reloadCard])
+
+  async function openRegenConfirm () {
+    setTagEditorOpen(false)
+    setRegenPopoverOpen(v => !v)
+    try {
+      const st = await api.getSettings()
+      const lang = st.settings.output.language
+      setTargetLangLabel(lang === 'en' ? 'English' : lang === 'source' ? '保持原文' : '简体中文')
+    } catch {}
+  }
+
+  async function triggerRegenerate () {
+    if (!card) return
+    setRegenSubmitting(true)
+    try {
+      if (card.hasEvidence) {
+        await api.regenerateSource(card.id, true)
+        setRegenPopoverOpen(false)
+        setToast(`已加入重新生成队列（目标：${targetLangLabel}），完成前原卡保持可读…`)
+      } else if (card.url) {
+        await api.submitCapture({ url: card.url, force: true })
+        setRegenPopoverOpen(false)
+        navigate('/inbox')
+      }
+    } catch (err) {
+      setToast(`操作失败：${String(err)}`)
+      setTimeout(() => setToast(''), 4000)
+    } finally {
+      setRegenSubmitting(false)
+    }
+  }
 
   if (loading) return <div className="page-container" style={{ color: 'var(--ink-3)' }}>加载源卡片…</div>
   if (!card) return <div className="page-container">未找到该卡片。</div>
@@ -77,6 +140,7 @@ export function ReaderPage ({ serifMode, onToggleSerif }: ReaderPageProps) {
   }
 
   const embedUrl = playerActive ? buildEmbedUrl(card, playerTime) : null
+  const isEnCard = card.outputLanguage === 'en'
 
   return (
     <div className="page-container">
@@ -96,9 +160,23 @@ export function ReaderPage ({ serifMode, onToggleSerif }: ReaderPageProps) {
           <button type="button" className="icon-btn bordered" onClick={onToggleSerif}>
             Aa {serifMode ? '宋体' : '默认'}
           </button>
-          <button type="button" className="icon-btn bordered" onClick={() => setTagEditorOpen(v => !v)}>
+          <button
+            type="button"
+            className="icon-btn bordered"
+            onClick={() => { setRegenPopoverOpen(false); setTagEditorOpen(v => !v) }}
+          >
             <Tag size={13} /> 编辑 Tag
           </button>
+          {(card.hasEvidence || card.url) && (
+            <button
+              type="button"
+              className="icon-btn bordered"
+              onClick={() => void openRegenConfirm()}
+              title={card.hasEvidence ? '使用已保存的原始证据按当前设置重新生成卡片' : '缺少本地证据，将从原站重新抓取并生成'}
+            >
+              <RefreshCw size={13} /> {card.hasEvidence ? '重新生成' : '重新采集'}
+            </button>
+          )}
           {card.url && (
             <a href={card.url} target="_blank" rel="noopener noreferrer" className="icon-btn bordered" style={{ textDecoration: 'none' }}>
               原站 <ExternalLink size={13} />
@@ -120,6 +198,28 @@ export function ReaderPage ({ serifMode, onToggleSerif }: ReaderPageProps) {
                 <button type="submit" className="icon-btn primary">保存</button>
               </div>
             </form>
+          )}
+
+          {regenPopoverOpen && (
+            <div className="popover-panel" style={{ width: 280 }}>
+              <div className="eyebrow" style={{ padding: '2px 0 6px' }}>
+                {card.hasEvidence ? '按当前设置重新生成' : '从原站重新采集'}
+              </div>
+              <p style={{ fontSize: 13, lineHeight: 1.55, color: 'var(--ink-2)', margin: '0 0 10px' }}>
+                {card.hasEvidence
+                  ? `将用「${targetLangLabel}」重写此卡片。已保存的原始证据、关键帧与标签保持不变；完成前旧卡继续可读。`
+                  : '此历史卡片缺少本地证据快照，点击确认将重新从原站抓取并生成新卡片。'}
+              </p>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                <Link to="/settings" style={{ fontSize: 12, color: 'var(--ink-3)' }}>修改设置</Link>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button type="button" className="icon-btn bordered" onClick={() => setRegenPopoverOpen(false)}>取消</button>
+                  <button type="button" className="icon-btn primary" disabled={regenSubmitting} onClick={() => void triggerRegenerate()}>
+                    {regenSubmitting ? '提交中…' : '确认'}
+                  </button>
+                </div>
+              </div>
+            </div>
           )}
         </div>
       </div>
@@ -189,6 +289,9 @@ export function ReaderPage ({ serifMode, onToggleSerif }: ReaderPageProps) {
           </div>
 
           <h1 className="article-title">{card.title}</h1>
+          {card.originalTitle && card.originalTitle !== card.title && (
+            <div className="original-title-sub">{card.originalTitle}</div>
+          )}
 
           {card.warnings && card.warnings.length > 0 && (
             <div className="stale-notice">
@@ -345,41 +448,58 @@ export function ReaderPage ({ serifMode, onToggleSerif }: ReaderPageProps) {
               <div className="prose-body">
                 {card.op?.summary && (
                   <section>
-                    <h2>主贴在问什么</h2>
+                    <h2>{isEnCard ? 'Original Post' : '主贴在问什么'}</h2>
                     <p>{card.op.summary}</p>
-                    {card.op.quote && <div className="comment-quote">“{card.op.quote}”</div>}
+                    {card.op.quote && (
+                      <div className="comment-quote">
+                        {card.op.quoteTranslation ? (
+                          <>
+                            <div>“{card.op.quoteTranslation}”</div>
+                            <div className="quote-original-sub">“{card.op.quote}”</div>
+                          </>
+                        ) : (
+                          <div>“{card.op.quote}”</div>
+                        )}
+                      </div>
+                    )}
                   </section>
                 )}
                 {(card.stances || []).map((st, idx) => (
                   <section key={idx}>
-                    <h2>{st.label} {st.weightPct != null && <span style={{ fontSize: 13, color: 'var(--ink-3)', fontWeight: 400 }}>· 高赞权重 {st.weightPct}%</span>}</h2>
+                    <h2>{st.label} {st.weightPct != null && <span style={{ fontSize: 13, color: 'var(--ink-3)', fontWeight: 400 }}>· {isEnCard ? 'Weight' : '高赞权重'} {st.weightPct}%</span>}</h2>
                     <p>{st.argument}</p>
                     {(st.evidence || []).map((ev, ei) => (
                       <div key={ei} className="comment-quote">
                         <div style={{ fontFamily: 'var(--font-mono)', fontSize: 11.5, color: 'var(--ink-3)', marginBottom: 4 }}>
                           {ev.author || ev.c}{ev.score ? ` · ▲${ev.score}` : ''}
                         </div>
-                        <div>“{ev.quote}”</div>
-                        {ev.translation && <div style={{ color: 'var(--ink-2)', marginTop: 4, fontSize: 13.5 }}>译：{ev.translation}</div>}
+                        {ev.translation ? (
+                          <>
+                            <div>“{ev.translation}”</div>
+                            <div className="quote-original-sub">“{ev.quote}”</div>
+                          </>
+                        ) : (
+                          <div>“{ev.quote}”</div>
+                        )}
                       </div>
                     ))}
                   </section>
                 ))}
                 {card.strongest_counter?.why && (
                   <div className="counter-callout">
-                    <strong>最强反方{card.strongest_counter.author ? `（${card.strongest_counter.author}）` : ''}：</strong>
+                    <strong>{isEnCard ? 'Strongest Counterpoint' : '最强反方'}{card.strongest_counter.author ? `（${card.strongest_counter.author}）` : ''}：</strong>
                     {card.strongest_counter.why}
                   </div>
                 )}
                 {card.practical && card.practical.length > 0 && (
                   <section>
-                    <h2>可直接用的实操细节</h2>
+                    <h2>{isEnCard ? 'Actionable Takeaways' : '可直接用的实操细节'}</h2>
                     <ul>{card.practical.map((p, i) => <li key={i}>{p.text}</li>)}</ul>
                   </section>
                 )}
                 {card.open_questions && card.open_questions.length > 0 && (
                   <section>
-                    <h2>未解问题</h2>
+                    <h2>{isEnCard ? 'Open Questions' : '未解问题'}</h2>
                     <ul>{card.open_questions.map((q, i) => <li key={i}>{q}</li>)}</ul>
                   </section>
                 )}
@@ -395,8 +515,8 @@ export function ReaderPage ({ serifMode, onToggleSerif }: ReaderPageProps) {
               <div className="prose-body">
                 {(card.chain || []).map((step, idx) => (
                   <section key={idx}>
-                    <h2>{idx + 1}. {step.heading || `论证步骤 ${idx + 1}`}</h2>
-                    <p>{step.prose}</p>
+                    <h2>{idx + 1}. {step.heading || `${isEnCard ? 'Step' : '论证步骤'} ${idx + 1}`}</h2>
+                    <MarkdownRenderer markdown={step.prose} />
                   </section>
                 ))}
                 {card.self_reported && card.self_reported.length > 0 && (
@@ -444,27 +564,43 @@ export function ReaderPage ({ serifMode, onToggleSerif }: ReaderPageProps) {
                 {(card.sections || []).map((sec, idx) => (
                   <section key={idx} id={`s-${idx}`}>
                     <h2>{sec.heading}</h2>
-                    <p>{sec.prose}</p>
+                    <MarkdownRenderer markdown={sec.prose} />
                   </section>
                 ))}
                 {(card.quotes || []).map((q, idx) => (
                   <div key={idx} className="pull-quote">
-                    “{q.text}”
-                    {q.translation && <div style={{ fontFamily: 'var(--font-sans)', fontSize: 14, color: 'var(--ink-2)', marginTop: 8 }}>译：{q.translation}</div>}
+                    {q.translation ? (
+                      <>
+                        <div>“{q.translation}”</div>
+                        <div className="quote-original-sub">“{q.text}”</div>
+                      </>
+                    ) : (
+                      <div>“{q.text}”</div>
+                    )}
                   </div>
                 ))}
                 {card.data && card.data.length > 0 && (
                   <section>
-                    <h2>关键数据与事实</h2>
+                    <h2>{isEnCard ? 'Key Data & Facts' : '关键数据与事实'}</h2>
                     <table>
-                      <thead><tr><th>数值</th><th>语境</th><th>时点</th></tr></thead>
+                      <thead>
+                        <tr>
+                          <th>{isEnCard ? 'Value' : '数值'}</th>
+                          <th>{isEnCard ? 'Context' : '语境'}</th>
+                          <th>{isEnCard ? 'As of' : '时点'}</th>
+                        </tr>
+                      </thead>
                       <tbody>
                         {card.data.map((d, i) => <tr key={i}><td><strong>{d.value}</strong></td><td>{d.context}</td><td>{d.as_of || '—'}</td></tr>)}
                       </tbody>
                     </table>
                   </section>
                 )}
-                {card.stance && <div className="counter-callout"><strong>作者立场与利益相关：</strong>{card.stance}</div>}
+                {card.stance && (
+                  <div className="counter-callout">
+                    <strong>{isEnCard ? 'Author Stance & Disclosures:' : '作者立场与利益相关：'}</strong> {card.stance}
+                  </div>
+                )}
               </div>
             </>
           )}

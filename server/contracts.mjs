@@ -150,8 +150,37 @@ export function timestampHref (url, sec) {
   return url
 }
 
-// Deterministic Markdown export from canonical structured Card JSON (zero drift!)
+// Deterministic Markdown export from canonical structured Card JSON (zero drift, locale-aware!)
 export function renderCardToMarkdown (card) {
+  const isEn = card.outputLanguage === 'en'
+  const L = isEn
+    ? {
+        source: 'Source', author: 'Author', date: 'Date', duration: 'Duration', originalTitle: 'Original Title',
+        dataNotice: 'Data Notice', takeaways: 'Key Takeaways', guide: 'Overview Guide',
+        dataPoints: 'Key Data & Benchmarks', metric: 'Metric / Item', value: 'Value', context: 'Context', time: 'Time',
+        timeline: 'Timeline', qa: 'Q&A Highlights', limits: 'Scope & Limitations',
+        opQ: 'Original Post', stancePrefix: 'Stance: ', weight: pct => ` (Upvote weight ${pct}%)`,
+        counter: 'Strongest Counterpoint', practical: 'Actionable Takeaways', openQ: 'Open Questions',
+        chain: 'Argument Chain', step: n => `Step ${n}`, tweetRefs: r => ` (Tweets #${r.join(', #')})`,
+        selfRep: 'Self-Reported Claims', selfRepTag: '[Self-reported] ', replies: 'Notable Replies & Corrections',
+        replyDefault: 'Note', resources: 'Mentioned Resources', supports: 'Supporting Points',
+        quotes: 'Key Quotes', data: 'Key Data', asOf: 'As Of', stance: 'Author Stance & Disclosures',
+        origPrefix: 'Original: '
+      }
+    : {
+        source: '来源', author: '作者', date: '日期', duration: '时长', originalTitle: '原标题',
+        dataNotice: '数据提示', takeaways: '核心要点速览', guide: '全片深度导读',
+        dataPoints: '关键实验与数据速览', metric: '指标/项目', value: '数值/结论', context: '语境', time: '时点',
+        timeline: '时间轴导航', qa: '课程问答精选（Q&A）', limits: '边界与局限',
+        opQ: '主贴问题', stancePrefix: '阵营：', weight: pct => `（高赞权重 ${pct}%）`,
+        counter: '最强反方', practical: '可执行实操', openQ: '未解问题',
+        chain: '论证链', step: n => `步骤 ${n}`, tweetRefs: r => `（推文 #${r.join(', #')}）`,
+        selfRep: '待验证的作者自述', selfRepTag: '[作者自述] ', replies: '高价值回复与纠错',
+        replyDefault: '补充', resources: '提及资源', supports: '核心支撑',
+        quotes: '原文金句', data: '关键数据', asOf: '时点', stance: '作者立场与利益相关',
+        origPrefix: '原文：'
+      }
+
   const published = (card.published || 'unknown').slice(0, 10)
   const lines = [
     '---',
@@ -160,6 +189,8 @@ export function renderCardToMarkdown (card) {
     `kind: ${yamlStr(card.kind)}`,
     `platform: ${yamlStr(card.platform)}`,
     `title: ${yamlStr(card.title)}`,
+    card.originalTitle && card.originalTitle !== card.title ? `originalTitle: ${yamlStr(card.originalTitle)}` : null,
+    card.outputLanguage ? `outputLanguage: ${yamlStr(card.outputLanguage)}` : null,
     `author: ${yamlStr(card.author || 'Unknown')}`,
     `published: ${yamlStr(published)}`,
     card.duration ? `duration: ${yamlStr(card.duration)}` : null,
@@ -171,13 +202,14 @@ export function renderCardToMarkdown (card) {
     '---',
     '',
     `# ${card.title}`,
+    card.originalTitle && card.originalTitle !== card.title ? `\n*${L.originalTitle}：${card.originalTitle}*` : null,
     '',
-    `- **来源**：[${card.platform}](${card.url}) | **作者**：${card.author || 'Unknown'} | **日期**：${published}${card.duration ? ` | **时长**：${card.duration}` : ''}`,
+    `- **${L.source}**：[${card.platform}](${card.url}) | **${L.author}**：${card.author || 'Unknown'} | **${L.date}**：${published}${card.duration ? ` | **${L.duration}**：${card.duration}` : ''}`,
     ''
   ].filter(v => v !== null)
 
   if (card.warnings?.length) {
-    lines.push(`> ⚠️ **数据提示**：${card.warnings.join('；')}`, '')
+    lines.push(`> ⚠️ **${L.dataNotice}**：${card.warnings.join('；')}`, '')
   }
 
   const tldr = card.tldr || card.verdict?.text || card.thesis?.text || card.thesis || ''
@@ -187,7 +219,7 @@ export function renderCardToMarkdown (card) {
 
   if (card.kind === 'video') {
     if (card.takeaways?.length) {
-      lines.push('## 核心要点速览', '')
+      lines.push(`## ${L.takeaways}`, '')
       for (const tk of card.takeaways) {
         const text = typeof tk === 'string' ? tk : tk.text
         if (text) lines.push(`- ${text}`)
@@ -195,10 +227,10 @@ export function renderCardToMarkdown (card) {
       lines.push('')
     }
     if (card.guide) {
-      lines.push('## 全片深度导读', '', card.guide, '')
+      lines.push(`## ${L.guide}`, '', card.guide, '')
     }
     if (card.data_points?.length) {
-      lines.push('## 关键实验与数据速览', '', '| 指标/项目 | 数值/结论 | 语境 | 时点 |', '|---|---|---|---|')
+      lines.push(`## ${L.dataPoints}`, '', `| ${L.metric} | ${L.value} | ${L.context} | ${L.time} |`, '|---|---|---|---|')
       for (const d of card.data_points) {
         const ts = d.t != null ? `[${formatDuration(d.t)}](${timestampHref(card.url, d.t)})` : '—'
         lines.push(`| ${d.metric || ''} | ${d.value || ''} | ${d.context || ''} | ${ts} |`)
@@ -206,7 +238,7 @@ export function renderCardToMarkdown (card) {
       lines.push('')
     }
     if (card.timeline?.length) {
-      lines.push('## 时间轴导航', '')
+      lines.push(`## ${L.timeline}`, '')
       for (const t of card.timeline) {
         const ts = formatDuration(t.t || 0)
         lines.push(`- [${ts}](${timestampHref(card.url, t.t)}) **${t.title}**${t.gist ? ` — ${t.gist}` : ''}`)
@@ -225,64 +257,72 @@ export function renderCardToMarkdown (card) {
       }
     }
     if (card.qa?.length) {
-      lines.push('## 课程问答精选（Q&A）', '')
+      lines.push(`## ${L.qa}`, '')
       for (const item of card.qa) {
         const ts = item.t != null ? ` [${formatDuration(item.t)}](${timestampHref(card.url, item.t)})` : ''
         lines.push(`### Q：${item.q}${ts}`, '', item.a, '')
       }
     }
-    if (card.limits) lines.push('## 边界与局限', '', card.limits, '')
+    if (card.limits) lines.push(`## ${L.limits}`, '', card.limits, '')
   } else if (card.kind === 'discussion') {
     if (card.op?.summary) {
-      lines.push('## 主贴问题', '', card.op.summary)
-      if (card.op.quote) lines.push('', `> "${card.op.quote}"`)
+      lines.push(`## ${L.opQ}`, '', card.op.summary)
+      if (card.op.quoteTranslation) {
+        lines.push('', `> ${card.op.quoteTranslation}`, `> *${L.origPrefix}"${card.op.quote}"*`)
+      } else if (card.op.quote) {
+        lines.push('', `> "${card.op.quote}"`)
+      }
       lines.push('')
     }
     for (const st of card.stances || []) {
-      const wt = st.weightPct != null ? `（高赞权重 ${st.weightPct}%）` : ''
-      lines.push(`## 阵营：${st.label}${wt}`, '', st.argument, '')
+      const wt = st.weightPct != null ? L.weight(st.weightPct) : ''
+      lines.push(`## ${L.stancePrefix}${st.label}${wt}`, '', st.argument, '')
       for (const ev of st.evidence || []) {
-        lines.push(`> "${ev.quote}"${ev.translation ? `\n> 译：${ev.translation}` : ''} — ${ev.author || ev.c}`, '')
+        if (ev.translation) {
+          lines.push(`> ${ev.translation}\n> *${L.origPrefix}"${ev.quote}"* — ${ev.author || ev.c}`, '')
+        } else {
+          lines.push(`> "${ev.quote}" — ${ev.author || ev.c}`, '')
+        }
       }
     }
     if (card.strongest_counter?.why) {
-      lines.push('## 最强反方', '', card.strongest_counter.why, '')
+      lines.push(`## ${L.counter}`, '', card.strongest_counter.why, '')
     }
     if (card.practical?.length) {
-      lines.push('## 可执行实操', '')
+      lines.push(`## ${L.practical}`, '')
       for (const p of card.practical) lines.push(`- ${p.text}`)
       lines.push('')
     }
     if (card.open_questions?.length) {
-      lines.push('## 未解问题', '')
+      lines.push(`## ${L.openQ}`, '')
       for (const q of card.open_questions) lines.push(`- ${q}`)
       lines.push('')
     }
   } else if (card.kind === 'thread') {
-    lines.push('## 论证链', '')
+    lines.push(`## ${L.chain}`, '')
     ;(card.chain || []).forEach((step, idx) => {
-      const refs = step.refs?.length ? `（推文 #${step.refs.join(', #')}）` : ''
-      lines.push(`### ${idx + 1}. ${step.heading || `步骤 ${idx + 1}`}${refs}`, '', step.prose, '')
+      const refs = step.refs?.length ? L.tweetRefs(step.refs) : ''
+      lines.push(`### ${idx + 1}. ${step.heading || L.step(idx + 1)}${refs}`, '', step.prose, '')
     })
     if (card.self_reported?.length) {
-      lines.push('## 待验证的作者自述', '')
-      for (const sr of card.self_reported) lines.push(`- [作者自述] ${sr.text}`)
+      lines.push(`## ${L.selfRep}`, '')
+      for (const sr of card.self_reported) lines.push(`- ${L.selfRepTag}${sr.text}`)
       lines.push('')
     }
     if (card.replies?.length) {
-      lines.push('## 高价值回复与纠错', '')
-      for (const rep of card.replies) lines.push(`- **[${rep.kind || '补充'}]** ${rep.text}`)
+      lines.push(`## ${L.replies}`, '')
+      for (const rep of card.replies) lines.push(`- **[${rep.kind || L.replyDefault}]** ${rep.text}`)
       lines.push('')
     }
     if (card.resources?.length) {
-      lines.push('## 提及资源', '')
+      lines.push(`## ${L.resources}`, '')
       for (const r of card.resources) lines.push(`- [${r.title || r.url}](${r.url})`)
       lines.push('')
     }
   } else {
     // article
     if (card.thesis?.supports?.length) {
-      lines.push('## 核心支撑', '')
+      lines.push(`## ${L.supports}`, '')
       for (const s of card.thesis.supports) lines.push(`- ${s}`)
       lines.push('')
     }
@@ -290,17 +330,21 @@ export function renderCardToMarkdown (card) {
       lines.push(`## ${sec.heading}`, '', sec.prose, '')
     }
     if (card.quotes?.length) {
-      lines.push('## 原文金句', '')
+      lines.push(`## ${L.quotes}`, '')
       for (const q of card.quotes) {
-        lines.push(`> "${q.text}"${q.translation ? `\n> 译：${q.translation}` : ''}`, '')
+        if (q.translation) {
+          lines.push(`> ${q.translation}\n> *${L.origPrefix}"${q.text}"*`, '')
+        } else {
+          lines.push(`> "${q.text}"`, '')
+        }
       }
     }
     if (card.data?.length) {
-      lines.push('## 关键数据', '', '| 数值 | 语境 | 时点 |', '|---|---|---|')
+      lines.push(`## ${L.data}`, '', `| ${L.value} | ${L.context} | ${L.asOf} |`, '|---|---|---|')
       for (const d of card.data) lines.push(`| ${d.value} | ${d.context} | ${d.as_of || '—'} |`)
       lines.push('')
     }
-    if (card.stance) lines.push('## 作者立场与利益相关', '', card.stance, '')
+    if (card.stance) lines.push(`## ${L.stance}`, '', card.stance, '')
   }
 
   return lines.join('\n')
@@ -324,6 +368,8 @@ export function parseFrontmatter (raw) {
 export function loadUnifiedCard (wikiDir, id, topicsMap = new Map()) {
   const jsonPath = path.join(wikiDir, 'cards', `${id}.json`)
   const mdPath = path.join(wikiDir, 'sources', `${id}.md`)
+  const evPath = path.join(wikiDir, 'evidence', `${id}.json`)
+  const hasEvidence = fs.existsSync(evPath)
   const topics = topicsMap.get(id) || []
 
   if (fs.existsSync(jsonPath)) {
@@ -332,6 +378,7 @@ export function loadUnifiedCard (wikiDir, id, topicsMap = new Map()) {
     return {
       ...card,
       schemaVersion: card.schemaVersion || 2,
+      hasEvidence,
       topics,
       markdown
     }
@@ -362,6 +409,7 @@ export function loadUnifiedCard (wikiDir, id, topicsMap = new Map()) {
   return {
     id,
     schemaVersion: 1,
+    hasEvidence,
     kind,
     platform,
     title: meta.title || id,

@@ -208,7 +208,10 @@ export function LibraryPage ({ onPeekSource, onRefreshCounts }: LibraryPageProps
               onClick={() => navigate(`/s/${encodeURIComponent(s.id)}`)}
             >
               <div className="lib-row-body">
-                <div className="lib-title">
+                <div
+                  className="lib-title"
+                  title={s.originalTitle && s.originalTitle !== s.title ? `原标题：${s.originalTitle}` : undefined}
+                >
                   <span className={`type-dot ${s.kind as SourceKind}`} />
                   <span>{s.title}</span>
                   {s.quality !== 'complete' && (

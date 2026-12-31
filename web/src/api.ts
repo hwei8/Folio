@@ -107,6 +107,9 @@ export interface SourceSummary {
   kind: SourceKind
   platform: string
   title: string
+  originalTitle?: string
+  outputLanguage?: string
+  hasEvidence?: boolean
   author: string
   published: string
   capturedAt?: string
@@ -128,6 +131,9 @@ export interface UnifiedCard {
   kind: SourceKind
   platform: string
   title: string
+  originalTitle?: string
+  outputLanguage?: 'zh-CN' | 'en' | 'source' | string
+  hasEvidence?: boolean
   author: string
   published: string
   duration?: string
@@ -162,7 +168,7 @@ export interface UnifiedCard {
   skipped?: string[]
   // Reddit v2
   verdict?: { text: string; consensus: string }
-  op?: { summary: string; quote?: string }
+  op?: { summary: string; quote?: string; quoteTranslation?: string }
   stances?: {
     label: string
     argument: string
@@ -184,10 +190,68 @@ export interface UnifiedCard {
   stance?: string
 }
 
+export interface GlossaryEntry {
+  term: string
+  translation: string
+}
+
+export interface AppSettings {
+  schemaVersion: number
+  output: {
+    language: 'zh-CN' | 'en' | 'source'
+    translateTitle: boolean
+    glossary: GlossaryEntry[]
+    reuseTags: boolean
+    ignoredTags: string[]
+  }
+  llm: {
+    provider: 'opencode-go' | 'openrouter' | string
+    opencodeModel: string
+    opencodeFallbackModel: string
+    openrouterModel: string
+    allowPaidFallback: boolean
+    temperature: number
+    timeoutMs: number
+  }
+  media: {
+    extractKeyframes: boolean
+    transcribeAudio: boolean
+    subtitleLanguages: string[]
+    maxFrames: {
+      short: number
+      standard: number
+      lecture: number
+    }
+  }
+}
+
+export interface SettingsState {
+  settings: AppSettings
+  defaults: AppSettings
+  revision: number
+  updatedAt: string
+  lockedFields: Record<string, string>
+  credentials: {
+    opencodeAvailable: boolean
+    openrouterConfigured: boolean
+    openrouterSource: string
+    customEnvOverride: boolean
+  }
+}
+
+export interface ModelTestResult {
+  ok: boolean
+  provider: string
+  model: string
+  latencyMs: number
+  error?: string
+}
+
 export interface JobItem {
   id: string
   captureId: string
   sourceId: string
+  operation?: 'capture' | 'regenerate'
   kind: SourceKind
   platform: string
   url: string
@@ -242,7 +306,31 @@ export const api = {
     return reqJson<{ total: number; counts: Record<string, number>; tags: TagCount[]; items: SourceSummary[] }>(`/api/v1/sources?${qs}`)
   },
   getSource: (id: string) => reqJson<{ source: UnifiedCard }>(`/api/v1/sources/${encodeURIComponent(id)}`),
+  regenerateSource: (id: string, preserveTags = true) =>
+    reqJson<{ job: JobItem; sourceId: string }>(`/api/v1/sources/${encodeURIComponent(id)}/regenerate`, {
+      method: 'POST',
+      body: JSON.stringify({ preserveTags })
+    }),
   deleteSource: (id: string) => reqJson<{ ok: boolean; id: string }>(`/api/v1/sources/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  getSettings: () => reqJson<SettingsState>('/api/v1/settings'),
+  updateSettings: (settings: Partial<AppSettings> | Record<string, unknown>, revision?: number) =>
+    reqJson<SettingsState>('/api/v1/settings', {
+      method: 'PATCH',
+      body: JSON.stringify({ settings, revision })
+    }),
+  resetSettings: (section: 'all' | 'output' | 'llm' | 'media' = 'all') =>
+    reqJson<SettingsState>('/api/v1/settings/reset', {
+      method: 'POST',
+      body: JSON.stringify({ section })
+    }),
+  discoverModels: (refresh = false) =>
+    reqJson<{ models: string[] }>(`/api/v1/settings/models${refresh ? '?refresh=1' : ''}`),
+  testModel: (body: { provider: string; model: string }) =>
+    reqJson<ModelTestResult>('/api/v1/settings/test', {
+      method: 'POST',
+      body: JSON.stringify(body)
+    }),
   setSourceTags: (id: string, tags: string[]) =>
     reqJson<{ ok: boolean; id: string; tags: string[] }>(`/api/v1/sources/${encodeURIComponent(id)}/tags`, {
       method: 'POST',

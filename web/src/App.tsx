@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link, NavLink, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
-import { ChevronDown, ChevronRight, FileText, Folder, Home, Inbox, Layers, Menu, Moon, PanelLeftClose, PanelLeftOpen, Plus, Search, Sun, X } from 'lucide-react'
+import { ChevronDown, ChevronRight, FileText, Folder, Home, Inbox, Layers, Menu, Moon, PanelLeftClose, PanelLeftOpen, Plus, Search, Settings, Sun, X } from 'lucide-react'
 import { api, wikiHref, type JobItem, type WikiTreeNode } from './api'
 import { HomePage } from './pages/HomePage'
 import { WikiPage } from './pages/WikiPage'
 import { LibraryPage } from './pages/LibraryPage'
 import { ReaderPage } from './pages/ReaderPage'
 import { InboxPage } from './pages/InboxPage'
+import { SettingsPage } from './pages/SettingsPage'
 import { PeekDrawer } from './components/PeekDrawer'
 import { CommandPalette } from './components/CommandPalette'
 
@@ -284,9 +285,19 @@ export default function App () {
             {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
             <span className="nav-label">{theme === 'dark' ? 'Paper' : 'Graphite'}</span>
           </button>
-          <button type="button" className="icon-btn" onClick={() => setCollapsed(v => !v)} title="折叠侧栏 [">
-            {collapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
-          </button>
+          <div className="sidebar-footer-right">
+            <NavLink
+              to="/settings"
+              className={({ isActive }) => `icon-btn ${isActive ? 'active' : ''}`}
+              title="设置"
+              style={{ textDecoration: 'none' }}
+            >
+              <Settings size={15} />
+            </NavLink>
+            <button type="button" className="icon-btn" onClick={() => setCollapsed(v => !v)} title="折叠侧栏 [">
+              {collapsed ? <PanelLeftOpen size={15} /> : <PanelLeftClose size={15} />}
+            </button>
+          </div>
         </div>
       </aside>
 
@@ -324,6 +335,17 @@ export default function App () {
             element={<ReaderPage serifMode={serifMode} onToggleSerif={toggleSerif} />}
           />
           <Route path="/inbox" element={<InboxPage jobs={jobs} onRefreshJobs={refreshJobs} />} />
+          <Route
+            path="/settings"
+            element={
+              <SettingsPage
+                theme={theme}
+                onToggleTheme={toggleTheme}
+                serifMode={serifMode}
+                onToggleSerif={toggleSerif}
+              />
+            }
+          />
         </Routes>
       </main>
 

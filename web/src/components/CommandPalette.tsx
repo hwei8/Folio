@@ -140,6 +140,7 @@ export function CommandPalette ({ open, onClose, onToggleTheme }: CommandPalette
               <div className="cmdk-row" onClick={() => { onClose(); navigate('/') }}><span>⌂ 书房首页</span><span className="nav-count">/</span></div>
               <div className="cmdk-row" onClick={() => { onClose(); navigate('/library') }}><span>▤ 全部卡片库</span><span className="nav-count">/library</span></div>
               <div className="cmdk-row" onClick={() => { onClose(); navigate('/inbox') }}><span>⇣ 采集队列</span><span className="nav-count">/inbox</span></div>
+              <div className="cmdk-row" onClick={() => { onClose(); navigate('/settings') }}><span>⚙ 设置（输出语言 / 模型 / 媒体）</span><span className="nav-count">/settings</span></div>
               <div className="cmdk-row" onClick={() => { onToggleTheme(); onClose() }}><span>◐ 切换 Paper 纸感亮色 / Graphite 精致暗色</span><span className="nav-count">主题</span></div>
             </>
           )}

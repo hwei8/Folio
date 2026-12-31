@@ -7,6 +7,9 @@ import { fileURLToPath } from 'node:url'
 import { deriveSourceId, normalizeCapturePayload, renderCardToMarkdown } from './contracts.mjs'
 import { parseYouTubeCaptionText, sortBilibiliStreamUrls } from './media.mjs'
 import { checkEvidenceReadiness, summarizeEvidenceBundle } from './summarizer.mjs'
+import { buildLanguageContract, validateCardLanguage } from './language.mjs'
+import { SettingsService } from './settings.mjs'
+import { FolioDb } from './db.mjs'
 import { createFolioServer } from './index.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -278,6 +281,147 @@ test('Filesystem-first Wiki tree, nested page CRUD, [[wikilinks]] + automatic Ba
     const del = await fetch(`${base}/api/v1/wiki/page?path=ai-agents/tools/claude-code`, { method: 'DELETE' }).then(r => r.json())
     assert.equal(del.ok, true)
     assert.equal(fs.existsSync(path.join(tmpWiki, 'wiki', 'ai-agents', 'tools')), false)
+  } finally {
+    worker.stop()
+    await new Promise(resolve => server.close(resolve))
+    fs.rmSync(tmpWiki, { recursive: true, force: true })
+    fs.rmSync(tmpData, { recursive: true, force: true })
+  }
+})
+
+test('language guard detects Japanese kana leak, preserves inline code prompts/verbatim quotes, and checks English mode', () => {
+  // 1. Japanese leakage in zh-CN mode MUST fail
+  const badJapaneseCard = {
+    kind: 'article',
+    title: '【完全版】AIイラストで使える構図プロンプト大全',
+    tldr: 'この記事はキャラクターの向きやカメラアングルを指定するプロンプトを網羅しています。',
+    sections: [
+      { heading: '基本のカメラワーク', prose: '後ろ姿を生成するには `(from behind:1.3)` を追加して、ADetailerをオフにします。' }
+    ]
+  }
+  const failZh = validateCardLanguage(badJapaneseCard, 'zh-CN', { translateTitle: true })
+  assert.equal(failZh.ok, false)
+  assert.ok(failZh.offendingFields.some(f => f.path === 'title'))
+  assert.ok(failZh.offendingFields.some(f => f.path === 'sections.0.prose'))
+
+  // 2. Properly translated zh-CN card with Japanese originalTitle, Japanese verbatim quote, and English SD prompt literals MUST pass
+  const goodZhCard = {
+    kind: 'article',
+    title: '【完全版】AI 绘画构图与视角提示词大全',
+    originalTitle: '【完全版】AIイラストで使える構図プロンプト大全',
+    tldr: '系统整理控制角色朝向与镜头视角的 Stable Diffusion 提示词，并给出权重调节与 ADetailer 避坑方法。',
+    sections: [
+      {
+        heading: '背面视角与权重技巧',
+        prose: '生成人物背面时，在正向提示词中加入 `(from behind:1.3), (facing away:1.2), back`，并关闭 ADetailer 以防模型强行把脸扭回镜头。'
+      }
+    ],
+    quotes: [
+      {
+        text: '「(from behind:1.3),(facing away:1.2),back」を足してADetailerを切るのがコツです。',
+        translation: '诀窍是加入 `(from behind:1.3), (facing away:1.2), back` 并关闭 ADetailer。'
+      }
+    ]
+  }
+  const passZh = validateCardLanguage(goodZhCard, 'zh-CN', { translateTitle: true })
+  assert.equal(passZh.ok, true, `Unexpected offending fields: ${JSON.stringify(passZh.offendingFields)}`)
+
+  // 3. Chinese prose in English mode MUST fail
+  const failEn = validateCardLanguage(goodZhCard, 'en', { translateTitle: true })
+  assert.equal(failEn.ok, false)
+
+  // 4. source mode allows original language
+  const passSource = validateCardLanguage(badJapaneseCard, 'source', { translateTitle: true })
+  assert.equal(passSource.ok, true)
+
+  // 5. Dynamic glossary matching only injects terms present in source text
+  const contract = buildLanguageContract({
+    language: 'zh-CN',
+    translateTitle: true,
+    glossary: [
+      { term: 'ADetailer', translation: 'ADetailer（面部修复插件）' },
+      { term: 'UnrelatedTerm', translation: '不应注入' }
+    ],
+    sourceText: 'ADetailerをオフにする'
+  })
+  assert.ok(contract.systemRules.includes('ADetailer'))
+  assert.ok(!contract.systemRules.includes('UnrelatedTerm'))
+})
+
+test('SettingsService persistence, env-lock precedence, validation, no secret leakage, and regenerate endpoint gates', async () => {
+  const tmpWiki = fs.mkdtempSync(path.join(os.tmpdir(), 'folio-settings-wiki-'))
+  const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), 'folio-settings-data-'))
+  fs.mkdirSync(path.join(tmpWiki, 'cards'), { recursive: true })
+  fs.mkdirSync(path.join(tmpWiki, 'sources'), { recursive: true })
+  fs.mkdirSync(path.join(tmpWiki, 'evidence'), { recursive: true })
+
+  // Card A has NO evidence file; Card B HAS evidence file
+  fs.writeFileSync(path.join(tmpWiki, 'cards', 'no-ev.json'), JSON.stringify({
+    id: 'no-ev', schemaVersion: 2, kind: 'article', platform: 'web', title: 'No Ev', author: 'A', published: '2026-01-01', url: 'https://example.com/1', quality: 'complete', tags: ['AI']
+  }))
+  fs.writeFileSync(path.join(tmpWiki, 'cards', 'has-ev.json'), JSON.stringify({
+    id: 'has-ev', schemaVersion: 2, kind: 'article', platform: 'web', title: 'Has Ev', author: 'A', published: '2026-01-01', url: 'https://example.com/2', quality: 'complete', tags: ['AI']
+  }))
+  fs.writeFileSync(path.join(tmpWiki, 'evidence', 'has-ev.json'), JSON.stringify({
+    sourceId: 'has-ev', kind: 'article', platform: 'web', url: 'https://example.com/2', blocks: [{ id: 'P001', type: 'paragraph', text: 'A'.repeat(200) }]
+  }))
+
+  // Env lock test directly on SettingsService
+  const envDb = new FolioDb(path.join(tmpData, 'env-test.sqlite'))
+  const lockedSvc = new SettingsService(envDb, { OPENCODE_MODEL: 'opencode-go/locked-model', OPENROUTER_API_KEY: 'sk-or-secret-never-leak' })
+  const pubState = await lockedSvc.getPublicState()
+  assert.equal(pubState.settings.llm.opencodeModel, 'opencode-go/locked-model')
+  assert.equal(pubState.lockedFields['llm.opencodeModel'], 'OPENCODE_MODEL')
+  assert.equal(pubState.credentials.openrouterConfigured, true)
+  assert.ok(!JSON.stringify(pubState).includes('sk-or-secret-never-leak'), 'Raw secret MUST NEVER appear in settings response')
+
+  // HTTP server tests for /api/v1/settings and /api/v1/sources/:id/regenerate
+  const { server, worker } = createFolioServer({ wikiDir: tmpWiki, dataDir: tmpData, skipWikiCompile: true, skipGit: true })
+  worker.stop() // Prevent background worker from running real LLM during this unit test
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const base = `http://127.0.0.1:${server.address().port}`
+  try {
+    const initial = await fetch(`${base}/api/v1/settings`).then(r => r.json())
+    assert.equal(initial.settings.output.language, 'zh-CN')
+
+    const patched = await fetch(`${base}/api/v1/settings`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        revision: initial.revision,
+        settings: {
+          output: { language: 'en', glossary: [{ term: 'Harness', translation: 'Execution Harness' }] },
+          llm: { allowPaidFallback: false }
+        }
+      })
+    }).then(r => r.json())
+    assert.equal(patched.settings.output.language, 'en')
+    assert.equal(patched.settings.llm.allowPaidFallback, false)
+    assert.equal(patched.revision, initial.revision + 1)
+
+    // Invalid payload returns 422
+    const badRes = await fetch(`${base}/api/v1/settings`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ settings: { output: { language: 'klingon' } } })
+    })
+    assert.equal(badRes.status, 422)
+
+    // Source detail includes hasEvidence boolean
+    const sNoEv = await fetch(`${base}/api/v1/sources/no-ev`).then(r => r.json())
+    assert.equal(sNoEv.source.hasEvidence, false)
+    const sHasEv = await fetch(`${base}/api/v1/sources/has-ev`).then(r => r.json())
+    assert.equal(sHasEv.source.hasEvidence, true)
+
+    // Regenerate returns 422 when evidence missing
+    const regenMissing = await fetch(`${base}/api/v1/sources/no-ev/regenerate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+    assert.equal(regenMissing.status, 422)
+
+    // Regenerate returns 202 when evidence exists, and 409 on immediate duplicate while active
+    const regenOk = await fetch(`${base}/api/v1/sources/has-ev/regenerate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+    assert.equal(regenOk.status, 202)
+    const regenDup = await fetch(`${base}/api/v1/sources/has-ev/regenerate`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+    assert.equal(regenDup.status, 409)
   } finally {
     worker.stop()
     await new Promise(resolve => server.close(resolve))

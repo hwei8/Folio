@@ -164,7 +164,7 @@ export async function callOpenCodeCli ({
   })
 }
 
-async function callOpenRouterHttp (cfg, { system, userContent, temperature = 0.2, maxTokens = 24576, jsonMode = false }) {
+async function callOpenRouterHttp (cfg, { system, userContent, temperature = 0.2, maxTokens = 24576, jsonMode = false, timeoutMs = 240000 }) {
   const body = {
     model: cfg.model,
     temperature,
@@ -184,7 +184,8 @@ async function callOpenRouterHttp (cfg, { system, userContent, temperature = 0.2
       'HTTP-Referer': 'https://local.folio-wiki',
       'X-Title': 'Folio Personal Knowledge Workbench'
     },
-    body: JSON.stringify(body)
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(timeoutMs)
   })
   const text = await resp.text()
   if (!resp.ok) throw new Error(`OpenRouter HTTP ${resp.status}: ${text.slice(0, 320)}`)
@@ -198,7 +199,46 @@ async function callOpenRouterHttp (cfg, { system, userContent, temperature = 0.2
 }
 
 /**
- * Unified text + optional image completion with automatic OpenCode -> OpenRouter fallback.
+ * Direct single-model connectivity test (BYPASSES fallback chain so primary failures are never masked!).
+ */
+export async function pingProviderModel ({ provider = 'opencode-go', model = '', timeoutMs = 45000 } = {}) {
+  const t0 = Date.now()
+  if (provider === 'opencode-go') {
+    const bin = await resolveOpenCodeBin()
+    if (!bin) return { ok: false, provider, model, latencyMs: Date.now() - t0, error: '未找到 opencode 可执行文件' }
+    try {
+      const res = await callOpenCodeCli({
+        model: model || 'opencode-go/deepseek-v4.1-flash',
+        system: 'Reply with strictly valid JSON: {"ok":true}',
+        prompt: 'ping',
+        timeoutMs
+      })
+      return { ok: true, provider, model: res.model, latencyMs: Date.now() - t0 }
+    } catch (err) {
+      return { ok: false, provider, model, latencyMs: Date.now() - t0, error: String(err.message || err).slice(0, 180) }
+    }
+  }
+
+  const orCfg = resolveOpenRouterConfig(model || 'google/gemini-3.8-flash')
+  if (!orCfg) return { ok: false, provider: 'openrouter', model, latencyMs: Date.now() - t0, error: '未配置 OpenRouter API Key' }
+  const cfg = { ...orCfg, model: model || orCfg.model }
+  try {
+    await callOpenRouterHttp(cfg, {
+      system: 'Reply with strictly valid JSON: {"ok":true}',
+      userContent: 'ping',
+      temperature: 0,
+      maxTokens: 64,
+      jsonMode: true,
+      timeoutMs
+    })
+    return { ok: true, provider: cfg.provider, model: cfg.model, latencyMs: Date.now() - t0 }
+  } catch (err) {
+    return { ok: false, provider: cfg.provider, model: cfg.model, latencyMs: Date.now() - t0, error: String(err.message || err).slice(0, 180) }
+  }
+}
+
+/**
+ * Unified text + optional image completion with explicit paid-fallback control.
  * - `images`: array of `{ label, filePath }` (attached natively via `-f` on OpenCode, or data-URL on OpenRouter)
  */
 export async function completeUnified ({
@@ -212,6 +252,7 @@ export async function completeUnified ({
   opencodeModel = process.env.OPENCODE_MODEL || 'opencode-go/deepseek-v4.1-flash',
   opencodeFallbackModel = 'opencode-go/gemini-4-argon',
   openrouterModel = 'google/gemini-3.8-flash',
+  allowPaidFallback = true,
   timeoutMs = 240000
 }) {
   const errors = []
@@ -247,19 +288,23 @@ export async function completeUnified ({
           return res
         } catch (err) {
           errors.push(`opencode(${mdl}#${attempt}): ${String(err.message || err).slice(0, 140)}`)
-          // Retry once only on JSON parse/truncation error; otherwise try next model immediately
           if (attempt === 1 && /non-JSON|truncated/i.test(String(err.message || ''))) continue
           break
         }
       }
     }
+
+    if (!allowPaidFallback) {
+      throw new Error(`主模型（OpenCode Go）调用失败且已关闭付费后备（OpenRouter）：${errors.join(' ; ')}`)
+    }
   }
 
-  // 2. Fallback: OpenRouter API (pay-as-you-go safety net)
+  // 2. OpenRouter / Custom HTTP provider
   const orCfg = resolveOpenRouterConfig(openrouterModel)
   if (!orCfg) {
     throw new Error(`All LLM providers failed: ${errors.join(' ; ')}`)
   }
+  const effectiveOrCfg = { ...orCfg, model: openrouterModel || orCfg.model }
 
   let userContent
   if (validImages.length > 0) {
@@ -275,14 +320,14 @@ export async function completeUnified ({
 
   for (let attempt = 1; attempt <= 2; attempt++) {
     try {
-      const res = await callOpenRouterHttp(orCfg, { system, userContent, temperature, maxTokens, jsonMode })
+      const res = await callOpenRouterHttp(effectiveOrCfg, { system, userContent, temperature, maxTokens, jsonMode, timeoutMs })
       if (jsonMode) {
         const parsed = parseJsonResponse(res.content)
         return { ...res, parsed }
       }
       return res
     } catch (err) {
-      errors.push(`openrouter(${orCfg.model}#${attempt}): ${String(err.message || err).slice(0, 140)}`)
+      errors.push(`openrouter(${effectiveOrCfg.model}#${attempt}): ${String(err.message || err).slice(0, 140)}`)
       if (attempt === 2) throw new Error(`All LLM providers failed: ${errors.join(' ; ')}`)
     }
   }

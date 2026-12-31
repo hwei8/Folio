@@ -215,7 +215,7 @@ export function parseYouTubeCaptionText (raw) {
   return segs
 }
 
-export async function fetchYouTubeInnertube (videoId) {
+export async function fetchYouTubeInnertube (videoId, { subtitleLanguages = ['zh', 'en', 'ja'] } = {}) {
   if (!videoId) return null
   const htmlResp = await fetch(`https://www.youtube.com/watch?v=${encodeURIComponent(videoId)}`, {
     headers: {
@@ -248,11 +248,16 @@ export async function fetchYouTubeInnertube (videoId) {
   const publishedRaw = micro.publishDate || micro.uploadDate || html.match(/"publishDate":"([^"]+)"/)?.[1] || ''
   const tracks = j.captions?.playerCaptionsTracklistRenderer?.captionTracks || []
 
-  const chosen = tracks.find(t => /^zh/i.test(t.languageCode) && t.kind !== 'asr')
-    || tracks.find(t => /^zh/i.test(t.languageCode))
-    || tracks.find(t => /^en/i.test(t.languageCode) && t.kind !== 'asr')
-    || tracks.find(t => /^en/i.test(t.languageCode))
-    || tracks[0]
+  const prefLangs = Array.isArray(subtitleLanguages) && subtitleLanguages.length > 0 ? subtitleLanguages : ['zh', 'en', 'ja']
+  let chosen = null
+  for (const lang of prefLangs) {
+    const prefix = String(lang || '').trim().toLowerCase()
+    if (!prefix) continue
+    chosen = tracks.find(t => String(t.languageCode || '').toLowerCase().startsWith(prefix) && t.kind !== 'asr')
+      || tracks.find(t => String(t.languageCode || '').toLowerCase().startsWith(prefix))
+    if (chosen) break
+  }
+  if (!chosen) chosen = tracks[0]
 
   let transcriptSegments = []
   if (chosen?.baseUrl) {
@@ -379,7 +384,19 @@ export async function extractKeyframesAtTimestamps (source, timestamps, outAsset
 }
 
 // ── yt-dlp Fallback (Metadata + Subtitles + Optional Temp Video for Keyframes) ─
-export async function fetchVideoViaYtDlp (url, jobCacheDir, { needSubtitles = true, needVideo = false } = {}) {
+function buildYtDlpSubLangs (subtitleLanguages = ['zh', 'en', 'ja']) {
+  const out = []
+  for (const raw of (Array.isArray(subtitleLanguages) && subtitleLanguages.length ? subtitleLanguages : ['zh', 'en', 'ja'])) {
+    const code = String(raw || '').trim().toLowerCase()
+    if (!code) continue
+    if (code === 'zh') out.push('zh-Hans', 'zh-CN', 'zh', 'ai-zh')
+    else if (code === 'en') out.push('en', 'en-US')
+    else out.push(code)
+  }
+  return [...new Set(out)].join(',') || 'zh-Hans,zh-CN,zh,ai-zh,en,en-US'
+}
+
+export async function fetchVideoViaYtDlp (url, jobCacheDir, { needSubtitles = true, needVideo = false, subtitleLanguages = ['zh', 'en', 'ja'] } = {}) {
   const bin = await resolveYtDlpBin()
   if (!bin) {
     return { available: false, warning: '服务端未安装 yt-dlp，需通过 Chrome 扩展捕获字幕与元数据' }
@@ -414,7 +431,7 @@ export async function fetchVideoViaYtDlp (url, jobCacheDir, { needSubtitles = tr
       await execFileAsync(bin, [
         '--js-runtimes', 'node',
         '--skip-download', '--write-subs', '--write-auto-subs',
-        '--sub-langs', 'zh-Hans,zh-CN,zh,ai-zh,en,en-US',
+        '--sub-langs', buildYtDlpSubLangs(subtitleLanguages),
         '--sub-format', 'json3/srt/vtt',
         '-o', path.join(jobCacheDir, 'sub.%(ext)s'),
         url

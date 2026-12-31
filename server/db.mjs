@@ -23,6 +23,7 @@ export class FolioDb {
         id TEXT PRIMARY KEY,
         capture_id TEXT UNIQUE,
         source_id TEXT NOT NULL,
+        operation TEXT NOT NULL DEFAULT 'capture',
         kind TEXT NOT NULL,
         platform TEXT NOT NULL,
         url TEXT NOT NULL,
@@ -41,6 +42,14 @@ export class FolioDb {
 
       CREATE INDEX IF NOT EXISTS idx_jobs_created ON jobs(created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_jobs_source ON jobs(source_id);
+
+      CREATE TABLE IF NOT EXISTS app_settings (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        schema_version INTEGER NOT NULL DEFAULT 1,
+        revision INTEGER NOT NULL DEFAULT 1,
+        value_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
 
       CREATE TABLE IF NOT EXISTS reading_progress (
         doc_id TEXT PRIMARY KEY,
@@ -76,9 +85,50 @@ export class FolioDb {
         tokenize='trigram'
       );
     `)
+    // Live migration for existing SQLite databases missing `jobs.operation`
+    const cols = this.db.prepare('PRAGMA table_info(jobs)').all()
+    if (!cols.some(c => c.name === 'operation')) {
+      this.db.exec("ALTER TABLE jobs ADD COLUMN operation TEXT NOT NULL DEFAULT 'capture';")
+    }
+  }
+
+  // ── Persistent Settings ──────────────────────────────────────────────────
+  getSettingsRow () {
+    return this.db.prepare('SELECT * FROM app_settings WHERE id = 1').get() || null
+  }
+
+  saveSettingsRow (valueObj, nextRevision) {
+    const now = new Date().toISOString()
+    this.db.prepare(`
+      INSERT INTO app_settings (id, schema_version, revision, value_json, updated_at)
+      VALUES (1, 1, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        revision = excluded.revision,
+        value_json = excluded.value_json,
+        updated_at = excluded.updated_at
+    `).run(Number(nextRevision) || 1, JSON.stringify(valueObj), now)
+    return this.getSettingsRow()
   }
 
   // ── Jobs ──────────────────────────────────────────────────────────────────
+  hasActiveJobForSource (sourceId) {
+    const row = this.db.prepare(
+      "SELECT id FROM jobs WHERE source_id = ? AND capture_status IN ('queued', 'fetching', 'extracting', 'summarizing', 'validating') LIMIT 1"
+    ).get(sourceId)
+    return Boolean(row)
+  }
+
+  createRegenerateJob ({ sourceId, kind, platform, url, title, options = {} }) {
+    const now = new Date().toISOString()
+    const id = `job_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`
+    const captureId = `regen:${sourceId}:${Date.now()}:${Math.random().toString(36).slice(2, 6)}`
+    const payload = { sourceId, kind, platform, url, title, options }
+    this.db.prepare(`
+      INSERT INTO jobs (id, capture_id, source_id, operation, kind, platform, url, title, pin_topic, capture_status, wiki_status, stage_message, progress, warnings_json, payload_json, created_at, updated_at)
+      VALUES (?, ?, ?, 'regenerate', ?, ?, ?, ?, '', 'queued', 'none', '已加入重新生成队列（复用本地证据）', 5, '[]', ?, ?, ?)
+    `).run(id, captureId, sourceId, kind || 'article', platform || 'web', url || '', title || sourceId, JSON.stringify(payload), now, now)
+    return this.getJob(id)
+  }
   createOrGetJob (payload) {
     const existing = this.db.prepare('SELECT * FROM jobs WHERE capture_id = ?').get(payload.captureId)
     if (existing) return this._mapJob(existing)
@@ -172,6 +222,7 @@ export class FolioDb {
       id: r.id,
       captureId: r.capture_id,
       sourceId: r.source_id,
+      operation: r.operation || 'capture',
       kind: r.kind,
       platform: r.platform,
       url: r.url,
@@ -275,12 +326,15 @@ export class FolioDb {
       for (const id of [...ids].sort()) {
         const card = loadUnifiedCard(wikiDir, id, sourceToTopics)
         if (!card) continue
+        const searchableTitle = card.originalTitle && card.originalTitle !== card.title
+          ? `${card.title} (${card.originalTitle})`
+          : card.title
         this.upsertDoc({
           id: card.id,
           docType: 'source',
           kind: card.kind,
           platform: card.platform,
-          title: card.title,
+          title: searchableTitle,
           author: card.author,
           published: card.published,
           duration: card.duration || '',

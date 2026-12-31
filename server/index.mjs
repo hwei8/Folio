@@ -13,6 +13,8 @@ import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import { FolioDb } from './db.mjs'
 import { FolioWorker } from './worker.mjs'
+import { SettingsService } from './settings.mjs'
+import { isIgnoredTag } from './summarizer.mjs'
 import { loadManifestTopicsMap, loadUnifiedCard, normalizeCapturePayload, parseFrontmatter } from './contracts.mjs'
 import { buildBreadcrumbs, findFolderChildren, normalizeWikiRelPath, scanWikiTree } from './wiki-tree.mjs'
 
@@ -75,11 +77,13 @@ export function createFolioServer ({
   skipGit = false
 } = {}) {
   const db = new FolioDb(path.join(dataDir, 'app.sqlite'))
+  const settings = new SettingsService(db)
   const indexStats = db.rebuildIndexFromWiki(wikiDir)
   console.log(`[folio] Indexed ${indexStats.wikiCount} topics + ${indexStats.sourceCount} sources in ${indexStats.ms}ms`)
 
   const worker = new FolioWorker({
     db,
+    settings,
     wikiDir,
     cacheDir: path.join(dataDir, 'cache', 'jobs'),
     skipWikiCompile,
@@ -155,10 +159,9 @@ export function createFolioServer ({
     return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : ''
   }
 
-  const NOISE_TAG_RE = /^(万物研究所|科技猎手|热点观察局|人文历史档案馆|AI\s*IN\s*ALL|Hooxi_Official|YouDub|乐府|哔哩哔哩|B站)/i
-
   function listAllSources ({ kind = '', tag = '', q = '', sort = 'newest', limit = 200, offset = 0 } = {}) {
     const { sourceToTopics } = loadManifestTopicsMap(wikiDir)
+    const ignoredTags = settings.snapshot().settings.output.ignoredTags
     const ids = new Set()
     for (const sub of ['cards', 'sources']) {
       const dir = path.join(wikiDir, sub)
@@ -179,7 +182,7 @@ export function createFolioServer ({
       if (!card) continue
       const cleanTags = (card.tags || []).map(t => String(t || '').trim()).filter(Boolean)
       for (const t of cleanTags) {
-        if (!NOISE_TAG_RE.test(t)) tagCounts.set(t, (tagCounts.get(t) || 0) + 1)
+        if (!isIgnoredTag(t, ignoredTags)) tagCounts.set(t, (tagCounts.get(t) || 0) + 1)
       }
       allCards.push({ card, cleanTags })
     }
@@ -189,7 +192,7 @@ export function createFolioServer ({
       if (kind && card.kind !== kind) continue
       if (tagLower && !cleanTags.some(t => t.toLowerCase() === tagLower)) continue
       if (qLower) {
-        const hay = `${card.title} ${card.author} ${card.tldr || ''} ${cleanTags.join(' ')}`.toLowerCase()
+        const hay = `${card.title} ${card.originalTitle || ''} ${card.author} ${card.tldr || ''} ${cleanTags.join(' ')}`.toLowerCase()
         if (!hay.includes(qLower)) continue
       }
       const firstFrame = card.frames?.[0]?.assetPath || ''
@@ -205,6 +208,9 @@ export function createFolioServer ({
         kind: card.kind,
         platform: card.platform,
         title: card.title,
+        originalTitle: card.originalTitle || '',
+        outputLanguage: card.outputLanguage || '',
+        hasEvidence: Boolean(card.hasEvidence),
         author: card.author,
         published: card.published,
         capturedAt,
@@ -215,7 +221,7 @@ export function createFolioServer ({
         tweetCount: card.tweetCount || 0,
         tldr: card.tldr || card.verdict?.text || card.thesis?.text || card.thesis || '',
         topics: card.topics || [],
-        tags: cleanTags.filter(t => !NOISE_TAG_RE.test(t)),
+        tags: cleanTags.filter(t => !isIgnoredTag(t, ignoredTags)),
         quality: card.quality || 'complete',
         thumbnail: firstFrame ? `/${firstFrame}` : ''
       })
@@ -375,6 +381,37 @@ export function createFolioServer ({
         return jsonResp(res, 202, { job: sanitizeJob(updated) })
       }
 
+      // ── Settings (SQLite-persisted, Hot-Reloaded per Job, Env-Locked Read-Only) ──
+      if (req.method === 'GET' && pathname === '/api/v1/settings') {
+        return jsonResp(res, 200, await settings.getPublicState())
+      }
+      if (req.method === 'PATCH' && pathname === '/api/v1/settings') {
+        const body = await readJsonBody(req)
+        const patch = body.settings && typeof body.settings === 'object' ? body.settings : body
+        const expectedRevision = body.revision !== undefined ? body.revision : null
+        settings.update(patch, expectedRevision)
+        const state = await settings.getPublicState()
+        broadcast('settings-updated', { revision: state.revision })
+        return jsonResp(res, 200, state)
+      }
+      if (req.method === 'POST' && pathname === '/api/v1/settings/reset') {
+        const body = await readJsonBody(req)
+        settings.reset(body.section || 'all')
+        const state = await settings.getPublicState()
+        broadcast('settings-updated', { revision: state.revision })
+        return jsonResp(res, 200, state)
+      }
+      if (req.method === 'GET' && pathname === '/api/v1/settings/models') {
+        const refresh = urlObj.searchParams.get('refresh') === '1'
+        const models = await settings.discoverOpenCodeModels(refresh)
+        return jsonResp(res, 200, { models })
+      }
+      if (req.method === 'POST' && pathname === '/api/v1/settings/test') {
+        const body = await readJsonBody(req)
+        const result = await settings.testModel({ provider: body.provider, model: body.model })
+        return jsonResp(res, 200, result)
+      }
+
       // ── Sources ──
       if (req.method === 'GET' && pathname === '/api/v1/sources') {
         return jsonResp(res, 200, listAllSources({
@@ -385,6 +422,31 @@ export function createFolioServer ({
           limit: Number(urlObj.searchParams.get('limit') || 200),
           offset: Number(urlObj.searchParams.get('offset') || 0)
         }))
+      }
+      const srcRegenMatch = pathname.match(/^\/api\/v1\/sources\/([^/]+)\/regenerate$/)
+      if (req.method === 'POST' && srcRegenMatch) {
+        const id = srcRegenMatch[1]
+        const body = await readJsonBody(req)
+        const { sourceToTopics } = loadManifestTopicsMap(wikiDir)
+        const card = loadUnifiedCard(wikiDir, id, sourceToTopics)
+        if (!card) return jsonResp(res, 404, { error: 'Source not found' })
+        const evPath = safeResolveUnder(path.join(wikiDir, 'evidence'), `${id}.json`)
+        if (!evPath || !fs.existsSync(evPath)) {
+          return jsonResp(res, 422, { error: '该卡片缺少本地原始证据文件，请改用「从原站重新采集」' })
+        }
+        if (db.hasActiveJobForSource(id)) {
+          return jsonResp(res, 409, { error: '该卡片当前已有进行中的采集或重新生成任务，请稍候' })
+        }
+        const job = db.createRegenerateJob({
+          sourceId: id,
+          kind: card.kind,
+          platform: card.platform,
+          url: card.url,
+          title: card.title,
+          options: { preserveTags: body.preserveTags !== false }
+        })
+        worker.kick()
+        return jsonResp(res, 202, { job: sanitizeJob(job), sourceId: id })
       }
       const srcTagsMatch = pathname.match(/^\/api\/v1\/sources\/([^/]+)\/tags$/)
       if (req.method === 'POST' && srcTagsMatch) {
@@ -795,8 +857,9 @@ export function createFolioServer ({
 
       return jsonResp(res, 404, { error: 'Not found' })
     } catch (err) {
-      console.error('[api error]', err)
-      return jsonResp(res, 500, { error: String(err.message || err) })
+      const code = Number(err.statusCode) || 500
+      if (code >= 500) console.error('[api error]', err)
+      return jsonResp(res, code, { error: String(err.message || err), details: err.details })
     }
   })
 

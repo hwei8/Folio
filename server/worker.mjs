@@ -7,7 +7,7 @@ import { EventEmitter } from 'node:events'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { fileURLToPath } from 'node:url'
-import { renderCardToMarkdown, parseFrontmatter } from './contracts.mjs'
+import { loadManifestTopicsMap, loadUnifiedCard, renderCardToMarkdown, parseFrontmatter } from './contracts.mjs'
 import {
   cleanupJobCache,
   downloadAndCompressAudio,
@@ -22,7 +22,8 @@ import {
   fetchYouTubeInnertube,
   resolveYtDlpVideoStreamUrl
 } from './media.mjs'
-import { classifyVideoTier, planLectureStructureAndFrames, summarizeEvidenceBundle, transcribeAudioFile } from './summarizer.mjs'
+import { classifyVideoTier, isIgnoredTag, planLectureStructureAndFrames, summarizeEvidenceBundle, transcribeAudioFile } from './summarizer.mjs'
+import { DEFAULT_IGNORED_TAGS, DEFAULT_SETTINGS } from './settings.mjs'
 
 const execFileAsync = promisify(execFile)
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -30,15 +31,20 @@ const ROOT_DIR = path.resolve(__dirname, '..')
 const INGEST_SCRIPT = path.join(ROOT_DIR, 'wiki-builder', 'ingest.mjs')
 
 export class FolioWorker extends EventEmitter {
-  constructor ({ db, wikiDir, cacheDir, skipWikiCompile = false, skipGit = false }) {
+  constructor ({ db, settings = null, wikiDir, cacheDir, skipWikiCompile = false, skipGit = false }) {
     super()
     this.db = db
+    this.settings = settings
     this.wikiDir = wikiDir
     this.cacheDir = cacheDir
     this.skipWikiCompile = skipWikiCompile
     this.skipGit = skipGit
     this.running = false
     this._timer = null
+  }
+
+  _snapshotSettings () {
+    return this.settings ? this.settings.snapshot().settings : JSON.parse(JSON.stringify(DEFAULT_SETTINGS))
   }
 
   start () {
@@ -76,9 +82,8 @@ export class FolioWorker extends EventEmitter {
     return updated
   }
 
-  _collectTopTags (limit = 40) {
+  _collectTopTags (limit = 40, ignoredTags = DEFAULT_IGNORED_TAGS) {
     const counts = new Map()
-    const noise = /^(万物研究所|科技猎手|热点观察局|人文历史档案馆|AI\s*IN\s*ALL|Hooxi_Official|YouDub|乐府|哔哩哔哩|B站)/i
     const cardsDir = path.join(this.wikiDir, 'cards')
     const sourcesDir = path.join(this.wikiDir, 'sources')
     const seen = new Set()
@@ -90,7 +95,7 @@ export class FolioWorker extends EventEmitter {
           const c = JSON.parse(fs.readFileSync(path.join(cardsDir, f), 'utf8'))
           for (const t of c.tags || []) {
             const s = String(t || '').trim()
-            if (s && !noise.test(s)) counts.set(s, (counts.get(s) || 0) + 1)
+            if (s && !isIgnoredTag(s, ignoredTags)) counts.set(s, (counts.get(s) || 0) + 1)
           }
         } catch {}
       }
@@ -104,7 +109,7 @@ export class FolioWorker extends EventEmitter {
           const { meta } = parseFrontmatter(fs.readFileSync(path.join(sourcesDir, f), 'utf8'))
           for (const t of Array.isArray(meta.tags) ? meta.tags : []) {
             const s = String(t || '').trim()
-            if (s && !noise.test(s)) counts.set(s, (counts.get(s) || 0) + 1)
+            if (s && !isIgnoredTag(s, ignoredTags)) counts.set(s, (counts.get(s) || 0) + 1)
           }
         } catch {}
       }
@@ -112,7 +117,194 @@ export class FolioWorker extends EventEmitter {
     return [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, limit).map(([t]) => t)
   }
 
+  async _processRegenerateJob (job, cfg) {
+    const sourceId = job.sourceId
+    const evPath = path.join(this.wikiDir, 'evidence', `${sourceId}.json`)
+    if (!fs.existsSync(evPath)) {
+      this._update(job.id, {
+        captureStatus: 'failed',
+        progress: 100,
+        stageMessage: '缺少本地原始证据文件，请改用「从原站重新采集」',
+        errorMessage: 'Evidence file not found'
+      })
+      return
+    }
+
+    const langLabel = cfg.output.language === 'en' ? 'English' : cfg.output.language === 'source' ? '保持原文' : '简体中文'
+    this._update(job.id, {
+      captureStatus: 'extracting',
+      progress: 20,
+      stageMessage: `正在加载本地证据，准备按「${langLabel}」重新生成卡片…`
+    })
+
+    const evidence = JSON.parse(fs.readFileSync(evPath, 'utf8'))
+    const { sourceToTopics } = loadManifestTopicsMap(this.wikiDir)
+    const oldCard = loadUnifiedCard(this.wikiDir, sourceId, sourceToTopics)
+
+    // Reconstruct metadata cleanly (older evidence files didn't save metadata; fall back to oldCard!)
+    const evMeta = evidence.metadata || {}
+    const metadata = {
+      title: oldCard?.originalTitle || evMeta.title || oldCard?.title || sourceId,
+      author: evMeta.author || oldCard?.author || '',
+      publishedAt: evMeta.publishedAt || oldCard?.published || '',
+      siteName: evMeta.siteName || oldCard?.siteName || '',
+      description: evMeta.description || '',
+      durationMs: evMeta.durationMs || 0,
+      subreddit: evMeta.subreddit || (evidence.platform === 'reddit' ? oldCard?.author : ''),
+      score: evMeta.score ?? oldCard?.score ?? 0,
+      commentCount: evMeta.commentCount ?? oldCard?.commentCount ?? 0,
+      tags: evMeta.tags || oldCard?.tags || []
+    }
+
+    // Reuse already-saved WebP keyframes on disk (never re-scrape or re-download)
+    const existingFrames = []
+    for (const f of evidence.frames || oldCard?.frames || []) {
+      const fid = f?.id
+      if (!fid) continue
+      const assetAbs = path.join(this.wikiDir, 'assets', sourceId, `${fid}.webp`)
+      if (fs.existsSync(assetAbs)) {
+        existingFrames.push({ id: fid, t: Number(f.t || 0), filePath: assetAbs })
+      }
+    }
+
+    const bundle = {
+      sourceId,
+      kind: evidence.kind || oldCard?.kind || job.kind || 'article',
+      platform: evidence.platform || oldCard?.platform || job.platform || 'web',
+      url: evidence.url || oldCard?.url || job.url || '',
+      canonicalUrl: evidence.canonicalUrl || evidence.url || oldCard?.url || job.url || '',
+      capturedAt: oldCard?.capturedAt || evidence.capturedAt || new Date().toISOString(),
+      metadata,
+      transcriptSegments: evidence.transcriptSegments || [],
+      blocks: evidence.blocks || [],
+      posts: evidence.posts || [],
+      frames: existingFrames,
+      existingTags: this._collectTopTags(40, cfg.output.ignoredTags),
+      coverage: evidence.coverage || {}
+    }
+
+    // For medium/long videos, re-run Stage-1 planner so lecture/standard videos keep full chapter restoration!
+    if (bundle.kind === 'video' && bundle.transcriptSegments.length > 0) {
+      const tierInfo = classifyVideoTier(bundle, cfg)
+      if (tierInfo.tier === 'lecture' || tierInfo.tier === 'standard') {
+        this._update(job.id, {
+          captureStatus: 'extracting',
+          progress: 38,
+          stageMessage: `正在按「${langLabel}」重新规划${tierInfo.label}章节结构…`
+        })
+        try {
+          bundle.lecturePlan = await planLectureStructureAndFrames(bundle, { settings: cfg })
+        } catch (planErr) {
+          bundle.coverage.warnings = [
+            ...(bundle.coverage.warnings || []),
+            `重新规划跳过（回退单轮生成）：${String(planErr.message || planErr).slice(0, 100)}`
+          ]
+        }
+      }
+    }
+
+    this._update(job.id, {
+      captureStatus: 'summarizing',
+      progress: 60,
+      stageMessage: `正在按「${langLabel}」重编译卡片（原卡在完成前保持可读）…`
+    })
+
+    const sumRes = await summarizeEvidenceBundle(bundle, { settings: cfg })
+    if (!sumRes.ok) {
+      this._update(job.id, {
+        captureStatus: 'failed',
+        progress: 100,
+        stageMessage: `重新生成中止（原卡未改动）：${sumRes.reason}`,
+        errorMessage: sumRes.reason
+      })
+      return
+    }
+
+    this._update(job.id, { captureStatus: 'validating', progress: 84, stageMessage: '校验语言护栏并原子覆盖卡片…' })
+    const card = sumRes.card
+
+    // Preserve user tags & original capture timestamp unless explicitly asked to refresh tags
+    card.capturedAt = oldCard?.capturedAt || evidence.capturedAt || card.capturedAt
+    if (job.payload?.options?.preserveTags !== false && Array.isArray(oldCard?.tags) && oldCard.tags.length > 0) {
+      card.tags = oldCard.tags
+    }
+
+    // Keep only frames that exist in assets/<sourceId>/
+    if (Array.isArray(card.frames) && card.frames.length > 0) {
+      card.frames = card.frames.filter(f => fs.existsSync(path.join(this.wikiDir, 'assets', card.id, `${f.id}.webp`)))
+      const keptIds = new Set(card.frames.map(f => f.id))
+      if (Array.isArray(card.sections)) {
+        for (const sec of card.sections) {
+          if (Array.isArray(sec.frames)) sec.frames = sec.frames.filter(fid => keptIds.has(fid))
+        }
+      }
+    }
+
+    const markdown = renderCardToMarkdown(card)
+    const cardsDir = path.join(this.wikiDir, 'cards')
+    const sourcesDir = path.join(this.wikiDir, 'sources')
+    fs.mkdirSync(cardsDir, { recursive: true })
+    fs.mkdirSync(sourcesDir, { recursive: true })
+
+    fs.writeFileSync(path.join(cardsDir, `${card.id}.json`), JSON.stringify(card, null, 2) + '\n', 'utf8')
+    fs.writeFileSync(path.join(sourcesDir, `${card.id}.md`), markdown, 'utf8')
+
+    const existingTopics = sourceToTopics.get(card.id) || oldCard?.topics || []
+    const searchableTitle = card.originalTitle && card.originalTitle !== card.title
+      ? `${card.title} (${card.originalTitle})`
+      : card.title
+
+    this.db.upsertDoc({
+      id: card.id,
+      docType: 'source',
+      kind: card.kind,
+      platform: card.platform,
+      title: searchableTitle,
+      author: card.author,
+      published: card.published,
+      duration: card.duration || '',
+      tldr: card.tldr || '',
+      topics: existingTopics,
+      tags: card.tags || [],
+      quality: card.quality || 'complete',
+      body: markdown,
+      updatedAt: card.capturedAt
+    })
+
+    if (!this.skipGit) {
+      await this._gitCommitScoped(
+        [`cards/${card.id}.json`, `sources/${card.id}.md`],
+        `source(${card.kind}): regenerate ${card.id} (${cfg.output.language})`
+      )
+    }
+
+    this._update(job.id, {
+      title: card.title,
+      captureStatus: 'published',
+      wikiStatus: 'none',
+      progress: 100,
+      stageMessage: `已按「${langLabel}」重新生成卡片`,
+      warnings: card.warnings || []
+    })
+    this.emit('wiki-updated', { sourceId: card.id, regenerated: true })
+  }
+
   async _processJob (job) {
+    const cfg = this._snapshotSettings()
+    if (job.operation === 'regenerate') {
+      try {
+        await this._processRegenerateJob(job, cfg)
+      } catch (err) {
+        this._update(job.id, {
+          captureStatus: 'failed',
+          progress: 100,
+          stageMessage: `重新生成失败（原卡未改动）：${String(err.message || err).slice(0, 180)}`,
+          errorMessage: String(err.message || err)
+        })
+      }
+      return
+    }
+
     const payload = job.payload
     const jobCacheDir = path.join(this.cacheDir, job.id)
     const warnings = [...(payload.coverage?.warnings || [])]
@@ -132,13 +324,15 @@ export class FolioWorker extends EventEmitter {
         blocks: payload.blocks || [],
         posts: payload.posts || [],
         frames: [],
-        existingTags: this._collectTopTags(40),
+        existingTags: this._collectTopTags(40, cfg.output.ignoredTags),
         coverage: payload.coverage || {}
       }
 
       // ── Step 1: Fill missing fields cleanly (Chrome Extension first, Bilibili Server-IP DASH / yt-dlp fallback second)
       const candidateFramesDir = path.join(jobCacheDir, 'candidate_frames')
-      const extractFramesEnabled = process.env.FOLIO_EXTRACT_KEYFRAMES !== '0'
+      const extractFramesEnabled = cfg.media.extractKeyframes !== false
+      const transcribeEnabled = cfg.media.transcribeAudio !== false
+      const canUsePaidAudio = transcribeEnabled && (cfg.llm.allowPaidFallback !== false || cfg.llm.provider === 'openrouter')
 
       if (bundle.kind === 'video') {
         let hasSubs = bundle.transcriptSegments.length > 0
@@ -171,21 +365,25 @@ export class FolioWorker extends EventEmitter {
 
         // 1a. Audio transcription when no platform subtitles exist (Bilibili: extension URLs -> server-IP playurl fallback)
         if (!hasSubs && (audioStreamUrls.length > 0 || (bundle.platform === 'bilibili' && bvid && cid))) {
-          this._update(job.id, { captureStatus: 'extracting', progress: 26, stageMessage: '无平台字幕，正在获取低码率音频并多模态转写…', warnings })
-          try {
-            const audio = await downloadAndCompressAudio(audioStreamUrls, jobCacheDir, {
-              referer: bundle.canonicalUrl,
-              bvid,
-              cid
-            })
-            this._update(job.id, { captureStatus: 'extracting', progress: 40, stageMessage: `音频压缩完成（${(audio.bytes / 1024 / 1024).toFixed(1)} MB），云端转写中…` })
-            const segs = await transcribeAudioFile(audio.filePath, { format: audio.format, title: bundle.metadata.title })
-            if (segs.length > 0) {
-              bundle.transcriptSegments = segs
-              hasSubs = true
+          if (!canUsePaidAudio) {
+            warnings.push('已跳过无字幕云端音频转写（当前设置已关闭云端转写或付费后备）')
+          } else {
+            this._update(job.id, { captureStatus: 'extracting', progress: 26, stageMessage: '无平台字幕，正在获取低码率音频并多模态转写…', warnings })
+            try {
+              const audio = await downloadAndCompressAudio(audioStreamUrls, jobCacheDir, {
+                referer: bundle.canonicalUrl,
+                bvid,
+                cid
+              })
+              this._update(job.id, { captureStatus: 'extracting', progress: 40, stageMessage: `音频压缩完成（${(audio.bytes / 1024 / 1024).toFixed(1)} MB），云端转写中…` })
+              const segs = await transcribeAudioFile(audio.filePath, { format: audio.format, title: bundle.metadata.title })
+              if (segs.length > 0) {
+                bundle.transcriptSegments = segs
+                hasSubs = true
+              }
+            } catch (audioErr) {
+              warnings.push(`音频流转写失败：${String(audioErr.message || audioErr).slice(0, 140)}`)
             }
-          } catch (audioErr) {
-            warnings.push(`音频流转写失败：${String(audioErr.message || audioErr).slice(0, 140)}`)
           }
         }
 
@@ -195,7 +393,7 @@ export class FolioWorker extends EventEmitter {
           if (ytId && (!hasSubs || !bundle.metadata.title || !bundle.metadata.durationMs)) {
             this._update(job.id, { captureStatus: 'extracting', progress: 22, stageMessage: '正在通过 YouTube Innertube 获取元数据与完整字幕…', warnings })
             try {
-              const yt = await fetchYouTubeInnertube(ytId)
+              const yt = await fetchYouTubeInnertube(ytId, { subtitleLanguages: cfg.media.subtitleLanguages })
               if (yt) {
                 if (!bundle.metadata.title && yt.metadata.title) bundle.metadata.title = yt.metadata.title
                 if (!bundle.metadata.author && yt.metadata.author) bundle.metadata.author = yt.metadata.author
@@ -214,7 +412,7 @@ export class FolioWorker extends EventEmitter {
         }
 
         // 1b. For medium/long videos (>=12m or >=4.5k chars), run Stage-1 planner to split chapters & request exact visual timestamps!
-        const tierInfo = classifyVideoTier(bundle)
+        const tierInfo = classifyVideoTier(bundle, cfg)
         let requestedFrameTs = []
         if (hasSubs && (tierInfo.tier === 'lecture' || tierInfo.tier === 'standard')) {
           this._update(job.id, {
@@ -224,7 +422,7 @@ export class FolioWorker extends EventEmitter {
             warnings
           })
           try {
-            const plan = await planLectureStructureAndFrames(bundle)
+            const plan = await planLectureStructureAndFrames(bundle, { settings: cfg })
             bundle.lecturePlan = plan
             bundle.plannedOutline = plan.outline
             if (plan.mismatch) {
@@ -304,7 +502,8 @@ export class FolioWorker extends EventEmitter {
             this._update(job.id, { captureStatus: 'extracting', progress: 35, stageMessage: hasSubs ? '尝试 yt-dlp 提取关键帧与元数据…' : '尝试 yt-dlp 兜底抓取字幕…' })
             const fb = await fetchVideoViaYtDlp(bundle.canonicalUrl, jobCacheDir, {
               needSubtitles: !hasSubs,
-              needVideo: extractFramesEnabled && bundle.frames.length === 0
+              needVideo: extractFramesEnabled && bundle.frames.length === 0,
+              subtitleLanguages: cfg.media.subtitleLanguages
             })
             if (!fb.available) {
               if (!hasSubs && fb.warning) warnings.push(fb.warning)
@@ -322,7 +521,7 @@ export class FolioWorker extends EventEmitter {
                 bundle.frames = await extractHighSignalKeyframes(fb.videoPath, candidateFramesDir, {
                   transcriptSegments: bundle.transcriptSegments,
                   durationMs: bundle.metadata.durationMs,
-                  maxFrames: 12
+                  maxFrames: tierInfo.maxFrames
                 })
                 try { fs.unlinkSync(fb.videoPath) } catch {}
               }
@@ -360,7 +559,7 @@ export class FolioWorker extends EventEmitter {
 
       // ── Step 2: 1M Single-Pass Multimodal Summarization
       this._update(job.id, { captureStatus: 'summarizing', progress: 60, stageMessage: '1M 上下文多模态提炼卡片中…', warnings })
-      const sumRes = await summarizeEvidenceBundle(bundle)
+      const sumRes = await summarizeEvidenceBundle(bundle, { settings: cfg })
 
       if (!sumRes.ok) {
         this._update(job.id, {
@@ -416,7 +615,10 @@ export class FolioWorker extends EventEmitter {
         kind: card.kind,
         platform: card.platform,
         url: card.url,
+        canonicalUrl: bundle.canonicalUrl || card.url,
         capturedAt: bundle.capturedAt,
+        metadata: bundle.metadata,
+        coverage: bundle.coverage,
         transcriptSegments: bundle.transcriptSegments,
         blocks: bundle.blocks,
         posts: bundle.posts,
@@ -424,17 +626,21 @@ export class FolioWorker extends EventEmitter {
       }, null, 2) + '\n', 'utf8')
 
       // Immediately update SQLite FTS5 index so user can read & search right away!
+      const { sourceToTopics } = loadManifestTopicsMap(this.wikiDir)
+      const searchableTitle = card.originalTitle && card.originalTitle !== card.title
+        ? `${card.title} (${card.originalTitle})`
+        : card.title
       this.db.upsertDoc({
         id: card.id,
         docType: 'source',
         kind: card.kind,
         platform: card.platform,
-        title: card.title,
+        title: searchableTitle,
         author: card.author,
         published: card.published,
         duration: card.duration || '',
         tldr: card.tldr || '',
-        topics: [],
+        topics: sourceToTopics.get(card.id) || [],
         tags: card.tags || [],
         quality: card.quality || 'complete',
         body: markdown,
